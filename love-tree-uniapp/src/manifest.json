@@ -1,0 +1,25 @@
+{
+  "name": "心动小树",
+  "appid": "",
+  "description": "相亲平台情侣合种小游戏（H5 网页过渡版 + 微信小程序正式版）",
+  "versionName": "1.0.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "vueVersion": "3",
+  "h5": {
+    "title": "心动小树 - 情侣合种互动",
+    "router": {
+      "mode": "hash",
+      "base": "./"
+    }
+  },
+  "mp-weixin": {
+    "appid": "",
+    "setting": {
+      "urlCheck": false,
+      "es6": true,
+      "minified": true
+    },
+    "usingComponents": true
+  }
+}

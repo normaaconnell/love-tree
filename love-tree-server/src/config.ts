@@ -1,0 +1,94 @@
+export const CONFIG = {
+  port: parseInt(process.env.PORT || '3001', 10),
+  nodeEnv: process.env.NODE_ENV || 'development',
+  dbType: (process.env.DB_TYPE || 'sqlite') as 'sqlite' | 'mysql',
+  dbPath: process.env.DB_PATH || './data/love-tree.sqlite',
+  dbHost: process.env.DB_HOST || '127.0.0.1',
+  dbPort: parseInt(process.env.DB_PORT || '3306', 10),
+  dbUser: process.env.DB_USER || 'root',
+  dbPassword: process.env.DB_PASSWORD || '',
+  dbName: process.env.DB_NAME || 'love_tree',
+  jwtSecret: process.env.JWT_SECRET || 'change-me-love-tree-secret',
+  tokenTtlHours: parseInt(process.env.TOKEN_TTL_HOURS || '168', 10),
+  adminUser: process.env.ADMIN_USER || 'admin',
+  adminPassword: process.env.ADMIN_PASSWORD || 'admin123',
+  demoLogin: (process.env.DEMO_LOGIN || 'true') !== 'false',
+  adminUiDist: process.env.ADMIN_UI_DIST || '../love-tree-admin/dist',
+  h5UiDist: process.env.H5_UI_DIST || '../love-tree-uniapp/dist/build/h5'
+};
+
+/** 成长阶段（与前端 src/config/stages.ts 保持一致） */
+export const STAGES = [
+  { level: 1, name: '种子', minExp: 0, maxExp: 100, reward: '当日发芽' },
+  { level: 2, name: '发芽', minExp: 100, maxExp: 400, reward: '解锁树洞问答' },
+  { level: 3, name: '幼苗', minExp: 400, maxExp: 1000, reward: '专属聊天气泡' },
+  { level: 4, name: '开花', minExp: 1000, maxExp: 2000, reward: '免费语音30分钟' },
+  { level: 5, name: '结果', minExp: 2000, maxExp: 3500, reward: '兑换双人咖啡券' }
+];
+
+export const MAX_EXP = 3500;
+
+/** 每日次数与成长值规则 */
+export const RULES = {
+  waterDailyLimit: 1,
+  fertilizeDailyLimit: 1,
+  waterExp: 30,
+  fertilizeExp: 20,
+  comboExp: 50,
+  comboWindowMs: 2 * 60 * 60 * 1000,
+  eventExp: 60
+};
+
+/** 道具 ID 常量 */
+export const ITEMS = {
+  nutrient: 'nutrient',
+  umbrella: 'umbrella',
+  peek: 'peek',
+  sakura: 'sakura',
+  fireworks: 'fireworks',
+  rewind: 'rewind',
+  topic: 'topic',
+  plate: 'plate'
+} as const;
+
+/** 背包类道具（入库后可消耗） */
+export const INVENTORY_ITEMS = [ITEMS.umbrella, ITEMS.peek, ITEMS.rewind, ITEMS.topic, ITEMS.plate];
+/** 全屏特效类道具 */
+export const EFFECT_ITEMS = [ITEMS.sakura, ITEMS.fireworks];
+
+export const MAX_ACTIVE_TREES_PER_USER = 2;
+export const EFFECT_VISIBLE_MS = 60 * 1000;
+
+export function levelForExp(exp: number): number {
+  let level = 1;
+  for (const s of STAGES) {
+    if (exp >= s.minExp) level = s.level;
+  }
+  return level;
+}
+
+export function stageOfExp(exp: number) {
+  const stage = STAGES.slice().reverse().find((s) => exp >= s.minExp) || STAGES[0];
+  const pct = ((exp - stage.minExp) / (stage.maxExp - stage.minExp)) * 100;
+  return { ...stage, progress: Math.min(100, Math.max(0, Math.round(pct))) };
+}
+
+/** 本地时区 YYYY-MM-DD */
+export function todayStr(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function startOfToday(): Date {
+  const n = new Date();
+  return new Date(n.getFullYear(), n.getMonth(), n.getDate(), 0, 0, 0, 0);
+}
+
+export function toDate(v: Date | string | null | undefined): Date | null {
+  if (!v) return null;
+  if (v instanceof Date) return v;
+  const d = new Date(v);
+  return isNaN(d.getTime()) ? null : d;
+}

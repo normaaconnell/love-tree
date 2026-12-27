@@ -1,0 +1,331 @@
+// 后端全链路 e2e 测试：node test/e2e.mjs（需先 pnpm build）
+// 使用独立的测试库与端口，不污染开发数据
+import { spawn } from 'node:child_process';
+import { existsSync, rmSync } from 'node:fs';
+
+const PORT = 3199;
+const DB_PATH = './data/test-e2e.sqlite';
+const BASE = `http://127.0.0.1:${PORT}/api`;
+
+for (const suffix of ['', '-journal', '-wal', '-shm']) {
+  const f = DB_PATH + suffix;
+  if (existsSync(f)) rmSync(f, { force: true });
+}
+
+const child = spawn(process.execPath, ['dist/main.js'], {
+  env: { ...process.env, PORT: String(PORT), DB_PATH, NODE_ENV: 'test' },
+  stdio: ['ignore', 'pipe', 'pipe']
+});
+let serverLog = '';
+child.stdout.on('data', (d) => (serverLog += d));
+child.stderr.on('data', (d) => (serverLog += d));
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitReady() {
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(`${BASE}/auth/me`);
+      if (r.status === 401) return;
+    } catch {
+      /* retry */
+    }
+    await sleep(250);
+  }
+  throw new Error('服务启动超时:\n' + serverLog);
+}
+
+let passed = 0;
+let failed = 0;
+function assert(name, cond, extra) {
+  if (cond) {
+    passed++;
+    console.log('  ✔ ' + name);
+  } else {
+    failed++;
+    console.error('  ✘ ' + name + (extra !== undefined ? ' => ' + JSON.stringify(extra) : ''));
+  }
+}
+
+async function api(method, path, { token, body } = {}) {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: {
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const json = await res.json().catch(() => ({}));
+  return { status: res.status, json };
+}
+
+/** POST 默认返回 201，GET/PUT 返回 200，统一按业务 code 判定成功 */
+async function ok(name, method, path, opts) {
+  const r = await api(method, path, opts);
+  assert(name, (r.status === 200 || r.status === 201) && r.json.code === 0, r);
+  return r.json.data;
+}
+
+async function fail(name, method, path, opts, expectedStatus) {
+  const r = await api(method, path, opts);
+  assert(name, r.status === expectedStatus && r.json.code === expectedStatus, { expectedStatus, got: r.status, body: r.json });
+  return r;
+}
+
+const section = (t) => console.log('\n■ ' + t);
+
+async function main() {
+  await waitReady();
+  console.log('测试服务已就绪，开始执行用例...');
+
+  // =========================================================================
+  section('鉴权与安全');
+  await fail('未登录访问 info 返回 401', 'GET', '/tree/info?treeId=1', {}, 401);
+  await fail('伪造 token 返回 401', 'GET', '/tree/info?treeId=1', { token: 'abc.def' }, 401);
+  await fail('管理端密码错误返回 401', 'POST', '/admin/login', { body: { username: 'admin', password: 'wrong' } }, 401);
+  const adminToken = (await ok('管理员登录成功', 'POST', '/admin/login', { body: { username: 'admin', password: 'admin123' } })).token;
+  assert('管理员 token 存在', typeof adminToken === 'string' && adminToken.length > 10);
+
+  const loginA = await ok('用户 user_A 登录', 'POST', '/auth/login', { body: { userId: 'user_A' } });
+  const loginB = await ok('用户 user_B 登录', 'POST', '/auth/login', { body: { userId: 'user_B' } });
+  const loginC = await ok('新用户 user_C 登录（自动注册）', 'POST', '/auth/login', { body: { userId: 'user_C', nickname: '小橙' } });
+  const A = loginA.token;
+  const B = loginB.token;
+  const C = loginC.token;
+  assert('登录返回昵称', loginA.user.nickname === '阿澈' && loginC.user.nickname === '小橙', { a: loginA.user, c: loginC.user });
+  await fail('普通用户访问管理端返回 403', 'GET', '/admin/stats/overview', { token: C }, 403);
+  const meA = await ok('GET /auth/me 返回当前用户', 'GET', '/auth/me', { token: A });
+  assert('me 用户 ID 正确', meA.id === 'user_A');
+
+  // =========================================================================
+  section('管理端：题库 CRUD');
+  const qList0 = await ok('题库初始 4 道题', 'GET', '/admin/questions', { token: adminToken });
+  assert('初始题库数量为 4', qList0.length === 4, qList0.length);
+  await fail('题目选项不足 2 项返回 400', 'POST', '/admin/questions', { token: adminToken, body: { stage: 1, question: '这是一道测试题', options: ['只有一个选项'] } }, 400);
+  const qNew = await ok('新建题目成功', 'POST', '/admin/questions', { token: adminToken, body: { stage: 1, question: '你更喜欢的约会方式是？', options: ['看电影', '逛公园', '吃火锅'] } });
+  assert('新题目 id 自增为 5', qNew.id === 5, qNew);
+  const qUpd = await ok('编辑题目并下架', 'PUT', '/admin/questions/5', { token: adminToken, body: { stage: 2, question: '你更喜欢的约会方式是（修订）？', options: ['看电影', '逛公园'], isActive: false } });
+  assert('编辑后 isActive=false 且选项更新', qUpd.isActive === false && qUpd.options.length === 2, qUpd);
+  const qStage1 = await ok('按阶段筛选题目', 'GET', '/admin/questions?stage=1', { token: adminToken });
+  assert('stage=1 只返回上架中的该阶段题', qStage1.every((q) => q.stage === 1 && q.isActive), qStage1);
+
+  // =========================================================================
+  section('管理端：商品配置');
+  const adminItems = await ok('管理端商品列表 8 个', 'GET', '/admin/items', { token: adminToken });
+  assert('8 个道具全部存在（含烟花雨）', adminItems.length === 8 && adminItems.some((i) => i.id === 'fireworks'), adminItems.map((i) => i.id));
+  const itemUpd = await ok('修改营养液价格', 'PUT', '/admin/items/nutrient', { token: adminToken, body: { priceCents: 550, dailyLimit: 2 } });
+  assert('价格已更新为 550 分', itemUpd.priceCents === 550, itemUpd);
+  await ok('恢复营养液价格', 'PUT', '/admin/items/nutrient', { token: adminToken, body: { priceCents: 600 } });
+  await fail('修改不存在的道具返回 404', 'PUT', '/admin/items/not_exist', { token: adminToken, body: { priceCents: 1 } }, 404);
+
+  // =========================================================================
+  section('绑定与约束');
+  await fail('不能和自己绑定', 'POST', '/tree/bind', { token: C, body: { partnerId: 'user_C', treeName: '自恋树' } }, 400);
+  await fail('绑定不存在的用户返回 404', 'POST', '/tree/bind', { token: C, body: { partnerId: 'ghost_user', treeName: '幽灵树' } }, 404);
+  await fail('树名含违规词返回 400', 'POST', '/tree/bind', { token: C, body: { partnerId: 'user_A', treeName: '代孕小树' } }, 400);
+  await fail('树名过短返回 400', 'POST', '/tree/bind', { token: C, body: { partnerId: 'user_A', treeName: '树' } }, 400);
+  const bindRes = await ok('user_C 与 user_A 绑定合种', 'POST', '/tree/bind', { token: C, body: { partnerId: 'user_A', treeName: '测试小树' } });
+  const tree2 = bindRes.treeId;
+  assert('新树 treeId=2', tree2 === 2, bindRes);
+  await fail('重复绑定同一对用户返回 409', 'POST', '/tree/bind', { token: C, body: { partnerId: 'user_A', treeName: '又一棵' } }, 409);
+  const listC = await ok('user_C 的树列表包含新树', 'GET', '/tree/list', { token: C });
+  assert('树列表 active 含 tree2 且伙伴是阿澈', listC.active.length === 1 && listC.active[0].treeId === tree2 && listC.active[0].partnerName === '阿澈', listC);
+  await fail('非成员查看树详情返回 403', 'GET', '/tree/info?treeId=1', { token: C }, 403);
+
+  // =========================================================================
+  section('树详情与每日次数');
+  const infoA0 = await ok('A 获取演示树详情', 'GET', '/tree/info?treeId=1', { token: A });
+  assert('初始 exp=120 / Lv.2 发芽', infoA0.tree.exp === 120 && infoA0.stage.level === 2 && infoA0.stage.name === '发芽', infoA0.tree);
+  assert('每日次数初始 waterLeft=1 fertilizeLeft=1', infoA0.daily.waterLeft === 1 && infoA0.daily.fertilizeLeft === 1, infoA0.daily);
+  assert('初始树洞题为第 2 题', infoA0.activeEvent.type === 'treehole' && infoA0.question && infoA0.question.id === 2, infoA0.question);
+  assert('最近日志按时间倒序（最新的树洞信封在前）', infoA0.logs[0].type === 'hole', infoA0.logs.map((l) => l.type));
+
+  // =========================================================================
+  section('每日动作：浇水 / 施肥 / 默契暴击（本人连点不暴击）');
+  const act1 = await ok('A 浇水 +30（首次不暴击）', 'POST', '/tree/action', { token: A, body: { treeId: 1, type: 'water' } });
+  assert('exp 120→150，isCrit=false，waterLeft=0', act1.exp === 150 && act1.isCrit === false && act1.daily.waterLeft === 0, act1);
+  await fail('A 今日再次浇水返回 400', 'POST', '/tree/action', { token: A, body: { treeId: 1, type: 'water' } }, 400);
+  const act2 = await ok('B 在 2 小时窗口内施肥触发默契暴击 +70', 'POST', '/tree/action', { token: B, body: { treeId: 1, type: 'fertilize' } });
+  assert('exp 150→220，isCrit=true，gained=70', act2.exp === 220 && act2.isCrit === true && act2.gained === 70, act2);
+  await fail('B 今日再次施肥返回 400', 'POST', '/tree/action', { token: B, body: { treeId: 1, type: 'fertilize' } }, 400);
+  const act3 = await ok('A 接着施肥触发暴击（上次操作人是 B）', 'POST', '/tree/action', { token: A, body: { treeId: 1, type: 'fertilize' } });
+  assert('exp 220→290，gained=70，isCrit=true', act3.exp === 290 && act3.gained === 70 && act3.isCrit === true, act3);
+  const act4 = await ok('B 接着浇水触发暴击 +80', 'POST', '/tree/action', { token: B, body: { treeId: 1, type: 'water' } });
+  assert('exp 290→370，gained=80，isCrit=true', act4.exp === 370 && act4.gained === 80 && act4.isCrit === true, act4);
+  await fail('B 今日浇水施肥次数均已用完', 'POST', '/tree/action', { token: B, body: { treeId: 1, type: 'water' } }, 400);
+
+  // =========================================================================
+  section('树洞问答：盲答、偷看卡、双方解锁');
+  await fail('树洞未答完时不允许被暴雨事件覆盖', 'POST', '/tree/event/trigger', { token: A, body: { treeId: 1, eventType: 'rainstorm' } }, 409);
+  const ansA = await ok('A 回答树洞第 2 题（第一个作答 +60）', 'POST', '/tree/hole/answer', { token: A, body: { treeId: 1, questionId: 2, choiceIndex: 2 } });
+  assert('gained=60，exp 370→430，Lv.3 开花；事件保持 treehole 等 B', ansA.expGained === 60 && ansA.exp === 430 && ansA.level === 3 && ansA.activeEvent === 'treehole' && ansA.bothAnswered === false, ansA);
+  await fail('A 重复作答返回 409', 'POST', '/tree/hole/answer', { token: A, body: { treeId: 1, questionId: 2, choiceIndex: 0 } }, 409);
+  const infoA1 = await ok('A 刷新详情', 'GET', '/tree/info?treeId=1', { token: A });
+  assert('A 看到自己的选项，但看不到未作答的 B 的选项', infoA1.question.myChoiceIndex === 2 && infoA1.question.partnerChoiceIndex === null && infoA1.question.partnerAnswered === false, infoA1.question);
+  await fail('B 没有偷看卡时偷看返回 402', 'POST', '/tree/hole/peek', { token: B, body: { treeId: 1, questionId: 2 } }, 402);
+
+  const orderPeek = await ok('B 下单偷看答案卡', 'POST', '/shop/order', { token: B, body: { treeId: 1, itemId: 'peek', channel: 'wx_h5' } });
+  assert('订单金额 300 分且返回 mock 支付参数', orderPeek.amountCents === 300 && orderPeek.payParams.mock === true, orderPeek);
+  const payPeek = await ok('B 模拟支付回调成功', 'POST', '/pay/mock-notify', { token: B, body: { orderNo: orderPeek.orderNo } });
+  assert('偷看卡入库（inventory=true，不加成长值）', payPeek.effect.inventory === true && payPeek.effect.expGained === 0, payPeek);
+  const payPeekAgain = await ok('重复支付回调幂等（alreadyPaid=true）', 'POST', '/pay/mock-notify', { token: B, body: { orderNo: orderPeek.orderNo } });
+  assert('重复回调不重复发奖', payPeekAgain.alreadyPaid === true, payPeekAgain);
+
+  const infoB1 = await ok('B 刷新详情查看库存', 'GET', '/tree/info?treeId=1', { token: B });
+  assert('B 背包偷看卡 1 张；A 看不到 B 的库存', infoB1.stock.peek === 1 && infoA1.stock.peek === 0, { b: infoB1.stock, a: infoA1.stock });
+  const peekRes = await ok('B 使用偷看卡查看 A 的选项', 'POST', '/tree/hole/peek', { token: B, body: { treeId: 1, questionId: 2 } });
+  assert('B 提前看到 A 选择 2，卡已消耗', peekRes.partnerChoiceIndex === 2 && peekRes.waiting === false && peekRes.peekCardsLeft === 0, peekRes);
+  const ansB = await ok('B 随后作答（第二个作答不再加成长值）', 'POST', '/tree/hole/answer', { token: B, body: { treeId: 1, questionId: 2, choiceIndex: 0 } });
+  assert('bothAnswered=true，activeEvent=none，exp 保持 430', ansB.bothAnswered === true && ansB.activeEvent === 'none' && ansB.expGained === 0 && ansB.exp === 430 && ansB.partnerChoiceIndex === 2, ansB);
+  const infoA2 = await ok('A 刷新详情', 'GET', '/tree/info?treeId=1', { token: A });
+  assert('双方答完后事件关闭，题目清空', infoA2.activeEvent.type === 'none' && infoA2.question === null, { ev: infoA2.activeEvent, q: infoA2.question });
+
+  // =========================================================================
+  section('突发事件：暴雨 / 化解 / 防雨棚');
+  const rain1 = await ok('触发暴雨事件', 'POST', '/tree/event/trigger', { token: A, body: { treeId: 1, eventType: 'rainstorm' } });
+  assert('activeEvent=rainstorm 且无防雨棚自动抵御', rain1.autoResolved === false && rain1.activeEvent === 'rainstorm', rain1);
+  await fail('已有事件时再触发返回 409', 'POST', '/tree/event/trigger', { token: A, body: { treeId: 1, eventType: 'caterpillar' } }, 409);
+  await fail('化解类型不匹配返回 409', 'POST', '/tree/event/resolve', { token: B, body: { treeId: 1, eventType: 'caterpillar' } }, 409);
+  const res1 = await ok('B 化解暴雨 +60', 'POST', '/tree/event/resolve', { token: B, body: { treeId: 1, eventType: 'rainstorm' } });
+  assert('exp 430→490，activeEvent=none', res1.exp === 490 && res1.gained === 60 && res1.activeEvent === 'none', res1);
+
+  // =========================================================================
+  section('商城：营养液限购、特效、防雨棚、回溯露、话题锦囊、定制树牌');
+  const oNut1 = await ok('A 下单营养液（600 分）', 'POST', '/shop/order', { token: A, body: { treeId: 1, itemId: 'nutrient', channel: 'wx_h5' } });
+  assert('价格取自服务端 600 分', oNut1.amountCents === 600, oNut1);
+  const pNut1 = await ok('营养液支付回调', 'POST', '/pay/mock-notify', { token: A, body: { orderNo: oNut1.orderNo } });
+  assert('成长值 +150 → 640', pNut1.effect.expGained === 150 && pNut1.effect.exp === 640, pNut1.effect);
+  const pNut1Again = await ok('营养液订单重复回调幂等', 'POST', '/pay/mock-notify', { token: A, body: { orderNo: oNut1.orderNo } });
+  assert('幂等不重复加成长值', pNut1Again.alreadyPaid === true, pNut1Again);
+  await fail('他人回调 A 的订单返回 403', 'POST', '/pay/mock-notify', { token: B, body: { orderNo: oNut1.orderNo } }, 403);
+  const oNut2 = await ok('A 第二次下单营养液', 'POST', '/shop/order', { token: A, body: { treeId: 1, itemId: 'nutrient', channel: 'wx_h5' } });
+  const pNut2 = await ok('第二瓶营养液支付回调', 'POST', '/pay/mock-notify', { token: A, body: { orderNo: oNut2.orderNo } });
+  assert('exp 640→790', pNut2.effect.exp === 790, pNut2.effect);
+  await fail('A 第三次下单营养液触发每日限购 429', 'POST', '/shop/order', { token: A, body: { treeId: 1, itemId: 'nutrient', channel: 'wx_h5' } }, 429);
+  const shopItemsA = await ok('A 获取商城列表', 'GET', '/shop/items', { token: A });
+  const nutrientRow = shopItemsA.find((i) => i.id === 'nutrient');
+  assert('营养液今日已购 2 次，剩余 0', nutrientRow.todayBought === 2 && nutrientRow.remaining === 0, nutrientRow);
+  assert('商城列表共 8 个在售道具', shopItemsA.length === 8, shopItemsA.length);
+  await fail('下单不存在的道具返回 404', 'POST', '/shop/order', { token: A, body: { treeId: 1, itemId: 'nope' } }, 404);
+
+  const oSakura = await ok('A 下单樱花雨', 'POST', '/shop/order', { token: A, body: { treeId: 1, itemId: 'sakura' } });
+  const pSakura = await ok('樱花雨支付回调', 'POST', '/pay/mock-notify', { token: A, body: { orderNo: oSakura.orderNo } });
+  assert('樱花雨 +50 成长值 → 840，Lv.3', pSakura.effect.exp === 840 && pSakura.effect.level === 3, pSakura.effect);
+  const infoB2 = await ok('B 刷新详情应看到樱花雨特效', 'GET', '/tree/info?treeId=1', { token: B });
+  assert('effects 含 sakura 且来自 A', infoB2.effects.some((e) => e.itemId === 'sakura' && e.fromId === 'user_A'), infoB2.effects);
+
+  const oUmb = await ok('A 下单防雨棚', 'POST', '/shop/order', { token: A, body: { treeId: 1, itemId: 'umbrella' } });
+  await ok('防雨棚支付回调', 'POST', '/pay/mock-notify', { token: A, body: { orderNo: oUmb.orderNo } });
+  const rain2 = await ok('再次触发暴雨：防雨棚自动抵御', 'POST', '/tree/event/trigger', { token: A, body: { treeId: 1, eventType: 'rainstorm' } });
+  assert('autoResolved=true 且不进入待处理事件', rain2.autoResolved === true && rain2.activeEvent === 'none', rain2);
+  const infoA3 = await ok('A 刷新详情确认雨棚已消耗', 'GET', '/tree/info?treeId=1', { token: A });
+  assert('树共享防雨棚库存归 0', infoA3.stock.umbrella === 0, infoA3.stock);
+
+  // 回溯露：A 今日已浇水、施肥各 1 次
+  const oRewind = await ok('A 下单时光回溯露', 'POST', '/shop/order', { token: A, body: { treeId: 1, itemId: 'rewind' } });
+  await ok('回溯露支付回调', 'POST', '/pay/mock-notify', { token: A, body: { orderNo: oRewind.orderNo } });
+  const rw = await ok('A 使用时光回溯露恢复今日次数', 'POST', '/tree/rewind', { token: A, body: { treeId: 1 } });
+  assert('浇水 / 施肥次数恢复为 1', rw.waterLeft === 1 && rw.fertilizeLeft === 1, rw);
+  await fail('没有回溯露时再次使用返回 402', 'POST', '/tree/rewind', { token: A, body: { treeId: 1 } }, 402);
+  const act5 = await ok('A 回溯后再次浇水成功', 'POST', '/tree/action', { token: A, body: { treeId: 1, type: 'water' } });
+  assert('上次操作人是 B → 暴击 +80，exp 840→920', act5.exp === 920 && act5.isCrit === true && act5.gained === 80, act5);
+  await fail('A 今日浇水次数再次用完', 'POST', '/tree/action', { token: A, body: { treeId: 1, type: 'water' } }, 400);
+
+  // 话题锦囊：触发树洞新题 → 换题 → 作答
+  const oTopic = await ok('A 下单话题锦囊', 'POST', '/shop/order', { token: A, body: { treeId: 1, itemId: 'topic' } });
+  await ok('话题锦囊支付回调', 'POST', '/pay/mock-notify', { token: A, body: { orderNo: oTopic.orderNo } });
+  const newHole = await ok('触发新的树洞问答', 'POST', '/tree/event/trigger', { token: A, body: { treeId: 1, eventType: 'treehole' } });
+  assert('新树洞题为未答过的第 1 题', newHole.activeEvent === 'treehole' && newHole.questionId === 1, newHole);
+  const skip = await ok('A 使用话题锦囊换题', 'POST', '/tree/hole/skip', { token: A, body: { treeId: 1 } });
+  assert('换到第 3 题且锦囊归 0', skip.questionId === 3 && skip.topicLeft === 0, skip);
+  const ansA2 = await ok('A 回答第 3 题（+60）', 'POST', '/tree/hole/answer', { token: A, body: { treeId: 1, questionId: 3, choiceIndex: 1 } });
+  assert('exp 920→980，等待 B 作答', ansA2.exp === 980 && ansA2.expGained === 60 && ansA2.activeEvent === 'treehole', ansA2);
+  const ansB2 = await ok('B 也回答第 3 题', 'POST', '/tree/hole/answer', { token: B, body: { treeId: 1, questionId: 3, choiceIndex: 0 } });
+  assert('B 看到 A 选择 1，双方答完事件关闭', ansB2.partnerChoiceIndex === 1 && ansB2.bothAnswered === true && ansB2.activeEvent === 'none', ansB2);
+
+  // 定制树牌
+  const oPlate = await ok('A 下单定制树牌', 'POST', '/shop/order', { token: A, body: { treeId: 1, itemId: 'plate' } });
+  await ok('树牌支付回调', 'POST', '/pay/mock-notify', { token: A, body: { orderNo: oPlate.orderNo } });
+  await fail('用违规词改名返回 400（不扣树牌）', 'POST', '/tree/rename', { token: A, body: { treeId: 1, treeName: '代孕小屋' } }, 400);
+  const renamed = await ok('A 使用树牌为小树改名', 'POST', '/tree/rename', { token: A, body: { treeId: 1, treeName: '星河小屋' } });
+  assert('树名更新为 星河小屋，树牌归 0', renamed.treeName === '星河小屋' && renamed.plateLeft === 0, renamed);
+  await fail('没有树牌再次改名返回 402', 'POST', '/tree/rename', { token: A, body: { treeId: 1, treeName: '第二名字' } }, 402);
+
+  // =========================================================================
+  section('管理端：订单、补发、看板、树管理');
+  const ordersA = await ok('按用户查询订单', 'GET', '/admin/orders?buyerId=user_A&pageSize=50', { token: adminToken });
+  assert('A 的已支付订单数为 7', ordersA.total === 7, { total: ordersA.total, list: ordersA.list.map((o) => o.orderNo) });
+  const giftOrders0 = await ok('按渠道查询 admin_gift 订单（应为 0）', 'GET', '/admin/orders?channel=admin_gift', { token: adminToken });
+  assert('尚无补发订单', giftOrders0.total === 0, giftOrders0.total);
+  await fail('补发未指定道具与成长值返回 400', 'POST', '/admin/orders/compensate', { token: adminToken, body: { treeId: 1 } }, 400);
+  await fail('补发给非合种人返回 400', 'POST', '/admin/orders/compensate', { token: adminToken, body: { treeId: 1, buyerId: 'user_C', itemId: 'peek' } }, 400);
+  const comp = await ok('补发 B 烟花雨 + 10 成长值', 'POST', '/admin/orders/compensate', { token: adminToken, body: { treeId: 1, buyerId: 'user_B', itemId: 'fireworks', exp: 10, reason: '客诉测试补发' } });
+  assert('补发订单号 ADM 前缀，烟花雨 +50 后 exp 980→1030，再 +10 → 1040', comp.gift.orderNo.startsWith('ADM') && comp.gift.expGained === 50 && comp.exp.exp === 1040, comp);
+  const giftOrders1 = await ok('补发后出现 admin_gift 订单', 'GET', '/admin/orders?channel=admin_gift', { token: adminToken });
+  assert('补发订单含备注与 admin_gift 渠道', giftOrders1.total === 1 && giftOrders1.list[0].remark === '客诉测试补发', giftOrders1.list[0]);
+
+  const ov = await ok('获取数据看板', 'GET', '/admin/stats/overview', { token: adminToken });
+  assert('今日新增绑定 ≥ 1', ov.cards.todayBinds >= 1, ov.cards);
+  assert('累计营收 7800 分（不含补发单）', ov.cards.revenueCents === 7800, ov.cards.revenueCents);
+  assert('ARPPU = 39 元（2 位付费用户）', ov.cards.arppu === 39 && ov.cards.paidBuyers === 2, { arppu: ov.cards.arppu, buyers: ov.cards.paidBuyers });
+  assert('道具销量排行含营养液 2 单', ov.itemsRanking.some((r) => r.itemId === 'nutrient' && r.count === 2), ov.itemsRanking);
+  assert('7 日趋势长度为 7', ov.dailyTrend.length === 7, ov.dailyTrend.length);
+  assert('今日活跃操作数 > 0', ov.cards.todayActions > 0, ov.cards.todayActions);
+
+  const treeSearch = await ok('按关键词搜索树', 'GET', '/admin/trees?keyword=' + encodeURIComponent('星河'), { token: adminToken });
+  assert('搜到改名为 星河小屋 的树 #1', treeSearch.list.length === 1 && treeSearch.list[0].id === 1 && treeSearch.list[0].treeName === '星河小屋', treeSearch.list);
+  await fail('触发事件类型非法返回 400', 'POST', '/admin/trees/1/trigger-event', { token: adminToken, body: { eventType: 'meteor' } }, 400);
+  const admEv = await ok('管理端给树 #2 触发毛毛虫事件', 'POST', `/admin/trees/${tree2}/trigger-event`, { token: adminToken, body: { eventType: 'caterpillar' } });
+  assert('树 #2 activeEvent=caterpillar', admEv.activeEvent === 'caterpillar' && admEv.autoResolved === false, admEv);
+
+  // =========================================================================
+  section('第二棵树：C 与 A 的互动、移栽与回忆温室');
+  const infoC0 = await ok('C 查看树 #2 详情', 'GET', `/tree/info?treeId=${tree2}`, { token: C });
+  assert('新树 exp=0 / Lv.1 / 双方均未操作', infoC0.tree.exp === 0 && infoC0.stage.level === 1 && infoC0.daily.waterLeft === 1, infoC0.tree);
+  const cWater = await ok('C 首次浇水 +30（不暴击）', 'POST', '/tree/action', { token: C, body: { treeId: tree2, type: 'water' } });
+  assert('exp 0→30，isCrit=false', cWater.exp === 30 && cWater.isCrit === false, cWater);
+  await fail('C 今日重复浇水返回 400', 'POST', '/tree/action', { token: C, body: { treeId: tree2, type: 'water' } }, 400);
+  const aFert = await ok('A 给树 #2 施肥：触发暴击并升级', 'POST', '/tree/action', { token: A, body: { treeId: tree2, type: 'fertilize' } });
+  assert('exp 30→100，gained=70，leveledUp=true → Lv.2', aFert.exp === 100 && aFert.gained === 70 && aFert.leveledUp === true && aFert.level === 2, aFert);
+  const cResolve = await ok('C 化解管理端触发的毛毛虫 +60', 'POST', '/tree/event/resolve', { token: C, body: { treeId: tree2, eventType: 'caterpillar' } });
+  assert('exp 100→160', cResolve.exp === 160 && cResolve.gained === 60, cResolve);
+
+  // 树 #2 触发树洞：未答过 → 题 1
+  const hole2 = await ok('树 #2 触发树洞问答', 'POST', '/tree/event/trigger', { token: C, body: { treeId: tree2, eventType: 'treehole' } });
+  assert('题目为未答过的第 1 题', hole2.questionId === 1, hole2);
+
+  const tr = await ok('C 和平解绑：移栽树 #2 到回忆温室', 'POST', '/tree/transplant', { token: C, body: { treeId: tree2 } });
+  assert('status 置为 3', tr.status === 3, tr);
+  await fail('已移栽的树无法操作', 'POST', '/tree/action', { token: C, body: { treeId: tree2, type: 'fertilize' } }, 400);
+  await fail('已移栽的树无法再次移栽', 'POST', '/tree/transplant', { token: A, body: { treeId: tree2 } }, 409);
+  const ghC = await ok('C 查看回忆温室', 'GET', '/tree/greenhouse', { token: C });
+  assert('温室包含树 #2 且有移栽日志', ghC.length === 1 && ghC[0].treeId === tree2 && ghC[0].lastLog?.text.includes('移栽'), ghC);
+  const ghA = await ok('A 查看回忆温室', 'GET', '/tree/greenhouse', { token: A });
+  assert('A 的温室同样包含树 #2', ghA.some((g) => g.treeId === tree2), ghA);
+  const listC2 = await ok('C 的活跃树列表已空', 'GET', '/tree/list', { token: C });
+  assert('active 为空，温室数量 1', listC2.active.length === 0 && listC2.greenhouseCount === 1, listC2);
+
+  const logs1 = await ok('获取树 #1 最近日志', 'GET', '/tree/logs?treeId=1&limit=100', { token: A });
+  assert('日志数量大于 15 条', Array.isArray(logs1) && logs1.length > 15, Array.isArray(logs1) ? logs1.length : logs1);
+  const logsDenied = await api('GET', '/tree/logs?treeId=1', { token: C });
+  assert('非成员读取树日志返回 403', logsDenied.status === 403, logsDenied.status);
+  await fail('非法 treeId 返回 400', 'GET', '/tree/info?treeId=abc', { token: A }, 400);
+
+  // =========================================================================
+  console.log('\n==============================');
+  console.log(`测试完成：通过 ${passed} 项，失败 ${failed} 项`);
+  console.log('==============================');
+}
+
+main()
+  .catch((e) => {
+    console.error('测试执行异常:', e);
+    console.error('--- 服务端输出 ---\n' + serverLog);
+    failed++;
+  })
+  .finally(async () => {
+    child.kill();
+    await sleep(200);
+    process.exit(failed > 0 ? 1 : 0);
+  });
