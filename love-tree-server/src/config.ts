@@ -46,7 +46,17 @@ export const RULES = {
   fertilizeExp: 20,
   comboExp: 50,
   comboWindowMs: 2 * 60 * 60 * 1000,
-  eventExp: 60
+  eventExp: 60,
+  /** 在线积分：在线每分钟 +1 积分，每人每日最多累计 40 积分 */
+  pointsPerMinute: 1,
+  pointsDailyCap: 40,
+  /** 免费次数用完后，额外浇水 / 施肥消耗的积分 */
+  pointsWaterCost: 10,
+  pointsFertilizeCost: 6,
+  /** 前端心跳间隔；相邻心跳间隔在 [Min, Window] 内才计入在线时长，超时视为离线 */
+  pointsHeartbeatIntervalMs: 30 * 1000,
+  pointsHeartbeatMinMs: 5 * 1000,
+  pointsHeartbeatWindowMs: 75 * 1000
 };
 
 /** 道具 ID 常量 */

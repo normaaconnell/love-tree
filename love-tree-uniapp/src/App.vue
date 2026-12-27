@@ -1,8 +1,17 @@
 <script setup lang="ts">
-import { onLaunch } from '@dcloudio/uni-app';
+import { onLaunch, onShow, onHide } from '@dcloudio/uni-app';
+import { initAuth, startHeartbeat, stopHeartbeat } from './stores/treeStore';
 
 onLaunch(() => {
   console.log('心动小树启动');
+});
+
+onShow(() => {
+  if (initAuth()) startHeartbeat();
+});
+
+onHide(() => {
+  stopHeartbeat();
 });
 </script>
 

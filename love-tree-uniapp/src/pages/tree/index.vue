@@ -76,6 +76,10 @@
       <view class="paper-card progress-box">
         <view class="progress-top">
           <view class="lv-pill">Lv.{{ currentStage.level }} · {{ currentStage.name }}</view>
+          <view class="points-chip" @tap.stop="showPointsGuide">
+            <text class="points-label">积分</text>
+            <text class="points-num">{{ info.points.balance }}</text>
+          </view>
           <text class="exp-num">{{ info.tree.exp }} / {{ currentStage.maxExp }}</text>
         </view>
         <view class="track">
@@ -160,18 +164,20 @@
 
     <!-- 3. 底部操作栏 -->
     <view class="paper-card bottom-dock">
-      <view class="dock-btn" :class="{ disabled: info.daily.waterLeft <= 0 }" @tap="doDailyAction('water')">
+      <view class="dock-btn" :class="{ disabled: !canAct('water') }" @tap="doDailyAction('water')">
         <view class="dock-tile tile-mist">
           <image class="dock-icon" :src="ART.ui.water" mode="aspectFit" />
-          <text class="count-badge">{{ info.daily.waterLeft }}</text>
+          <text v-if="info.daily.waterLeft > 0" class="count-badge">{{ info.daily.waterLeft }}</text>
+          <text v-else class="count-badge cost-badge">{{ pointsCost('water') }}分</text>
         </view>
         <text class="dock-label">浇水</text>
       </view>
 
-      <view class="dock-btn" :class="{ disabled: info.daily.fertilizeLeft <= 0 }" @tap="doDailyAction('fertilize')">
+      <view class="dock-btn" :class="{ disabled: !canAct('fertilize') }" @tap="doDailyAction('fertilize')">
         <view class="dock-tile tile-moss">
           <image class="dock-icon" :src="ART.ui.leaf" mode="aspectFit" />
-          <text class="count-badge">{{ info.daily.fertilizeLeft }}</text>
+          <text v-if="info.daily.fertilizeLeft > 0" class="count-badge">{{ info.daily.fertilizeLeft }}</text>
+          <text v-else class="count-badge cost-badge">{{ pointsCost('fertilize') }}分</text>
         </view>
         <text class="dock-label">施肥</text>
       </view>
@@ -387,6 +393,8 @@ import {
   refresh,
   startPolling,
   stopPolling,
+  startHeartbeat,
+  stopHeartbeat,
   resolveInitialTree,
   renameTree,
   cycleTheme,
@@ -429,6 +437,25 @@ const stockTotal = computed(() => {
   if (!s) return 0;
   return s.peek + s.rewind + s.topic + s.plate;
 });
+
+/** 在线积分：免费次数用完后，额外浇水 / 施肥消耗积分 */
+function pointsCost(type: 'water' | 'fertilize'): number {
+  const costs = info.value?.points?.costs;
+  return type === 'water' ? costs?.water ?? 10 : costs?.fertilize ?? 6;
+}
+function canAct(type: 'water' | 'fertilize'): boolean {
+  const d = info.value?.daily;
+  if (!d) return false;
+  const left = type === 'water' ? d.waterLeft : d.fertilizeLeft;
+  return left > 0 || (info.value?.points?.balance ?? 0) >= pointsCost(type);
+}
+function showPointsGuide() {
+  const p = info.value?.points;
+  if (!p) return;
+  toast(
+    `在线每分钟 +${p.ratePerMinute} 积分，每日最多 ${p.dailyCap} 积分（今日已得 ${p.todayEarned}）；免费次数用完后自动抵扣：浇水 ${p.costs.water} 积分 / 施肥 ${p.costs.fertilize} 积分`
+  );
+}
 
 /** 默契窗口提示：区分「我操作完等 TA」与「TA 操作完等我」（个人小树无默契窗口） */
 const comboTip = computed(() => {
@@ -491,6 +518,7 @@ onLoad(async (query: any) => {
 
 onShow(() => {
   syncAutoTheme(true);
+  if (treeState.token) startHeartbeat();
   if (treeState.token && treeState.treeId) {
     refresh();
     startPolling(8000);
@@ -499,10 +527,12 @@ onShow(() => {
 
 onHide(() => {
   stopPolling();
+  stopHeartbeat();
 });
 
 onUnload(() => {
   stopPolling();
+  stopHeartbeat();
 });
 
 onMounted(() => {
@@ -994,10 +1024,32 @@ function handleH5Invite() {
   letter-spacing: 1rpx;
 }
 .exp-num {
+  margin-left: auto;
   font-family: var(--font-display);
   font-size: 26rpx;
   font-weight: 700;
   color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.points-chip {
+  display: flex;
+  align-items: center;
+  gap: 6rpx;
+  margin-left: 12rpx;
+  background: var(--honey-soft);
+  border: 2rpx solid var(--ink);
+  border-radius: 10rpx;
+  padding: 3rpx 12rpx;
+  color: #7a571b;
+}
+.points-label {
+  font-size: 18rpx;
+  font-weight: 600;
+}
+.points-num {
+  font-family: var(--font-display);
+  font-size: 24rpx;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 .track {
@@ -1315,6 +1367,13 @@ function handleH5Invite() {
   text-align: center;
   border-radius: 999rpx;
   padding: 0 6rpx;
+}
+/* 免费次数用完：角标改为在线积分消耗 */
+.cost-badge {
+  background: var(--honey);
+  color: var(--ink);
+  min-width: 48rpx;
+  font-size: 18rpx;
 }
 .dock-label {
   font-size: 22rpx;

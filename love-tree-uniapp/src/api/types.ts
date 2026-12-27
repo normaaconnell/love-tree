@@ -65,6 +65,24 @@ export interface StockInfo {
   plate: number;
 }
 
+/** 在线积分：按在线时长自动累计，免费次数用完后可抵扣额外浇水 / 施肥 */
+export interface PointsInfo {
+  balance: number;
+  todayEarned: number;
+  dailyCap: number;
+  ratePerMinute: number;
+  costs: { water: number; fertilize: number };
+  /** 距离下一积分还需在线的秒数（心跳返回） */
+  nextPointInSeconds?: number;
+}
+
+export interface PointsHeartbeatResult extends PointsInfo {
+  gained: number;
+  capped: boolean;
+  nextHeartbeatMs: number;
+  nextPointInSeconds: number;
+}
+
 export interface TreeInfo {
   tree: {
     id: number;
@@ -85,6 +103,7 @@ export interface TreeInfo {
   };
   stage: StageInfo;
   daily: DailyInfo;
+  points: PointsInfo;
   activeEvent: {
     type: 'none' | 'rainstorm' | 'caterpillar' | 'treehole';
     questionId: number | null;
@@ -104,6 +123,10 @@ export interface ActionResult {
   leveledUp: boolean;
   levelName: string;
   comboExpireAt: number | null;
+  /** 免费次数用完后，本次是否用在线积分抵扣 */
+  paid: boolean;
+  pointsCost: number;
+  points: PointsInfo;
   daily: { waterLeft: number; fertilizeLeft: number };
 }
 

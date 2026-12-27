@@ -218,6 +218,7 @@ function resetTreeSession() {
 
 export function logout() {
   resetTreeSession();
+  stopHeartbeat();
   treeState.token = '';
   treeState.user = null;
   uni.removeStorageSync(TOKEN_KEY);
@@ -275,6 +276,66 @@ export function stopPolling() {
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 在线积分：页面可见时定时心跳，服务端按真实间隔累计在线时长并折算积分
+// ---------------------------------------------------------------------------
+
+const HEARTBEAT_MS = 30 * 1000;
+let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+let heartbeatBusy = false;
+
+function applyPoints(res: {
+  balance: number;
+  todayEarned: number;
+  dailyCap: number;
+  ratePerMinute: number;
+  costs: { water: number; fertilize: number };
+  nextPointInSeconds?: number;
+}) {
+  const p = treeState.info?.points;
+  if (!p) return;
+  p.balance = res.balance;
+  p.todayEarned = res.todayEarned;
+  p.dailyCap = res.dailyCap;
+  p.ratePerMinute = res.ratePerMinute;
+  p.costs = res.costs;
+  if (res.nextPointInSeconds !== undefined) p.nextPointInSeconds = res.nextPointInSeconds;
+}
+
+/** 发送一次在线心跳（幂等：并发/隐藏页面自动跳过） */
+export async function heartbeatPoints() {
+  if (!treeState.token || heartbeatBusy) return;
+  // #ifdef H5
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  // #endif
+  heartbeatBusy = true;
+  try {
+    const res = await api.pointsHeartbeat();
+    applyPoints(res);
+    if (res.gained > 0) pushFloatTip(`在线积分 +${res.gained}`);
+  } catch {
+    /* 心跳失败不打扰用户，下一轮重试 */
+  } finally {
+    heartbeatBusy = false;
+  }
+}
+
+export function startHeartbeat() {
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+  void heartbeatPoints();
+  heartbeatTimer = setInterval(() => void heartbeatPoints(), HEARTBEAT_MS);
+}
+
+export function stopHeartbeat() {
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
   }
 }
 
@@ -432,16 +493,26 @@ export async function doDailyAction(type: 'water' | 'fertilize') {
   }
   const left = type === 'water' ? info.daily.waterLeft : info.daily.fertilizeLeft;
   const label = type === 'water' ? '浇水' : '施肥';
-  if (left <= 0) {
+  const points = info.points;
+  const cost = type === 'water' ? points?.costs?.water ?? 10 : points?.costs?.fertilize ?? 6;
+  const balance = points?.balance ?? 0;
+  // 免费次数用完后，可用在线积分抵扣；积分不足则拦截（服务端同样会校验）
+  if (left <= 0 && balance < cost) {
     const tip = info.stock.rewind > 0 ? '，可以用时光回溯露恢复次数' : '';
-    toast(`今日${label}次数已用完${tip}`);
+    toast(`今日${label}次数已用完，积分不足（${label}需 ${cost} 积分，当前 ${balance} 积分）${tip}`);
     return;
   }
   treeState.loading = true;
   try {
     const res: ActionResult = await api.action(treeState.treeId, type);
     triggerHaptic();
-    pushFloatTip(res.isCrit ? `默契暴击 +${res.gained}` : `${label} +${res.gained}`, res.isCrit);
+    if (res.points) applyPoints(res.points);
+    const tipText = res.isCrit
+      ? `默契暴击 +${res.gained}`
+      : res.paid
+      ? `积分${label} +${res.gained}`
+      : `${label} +${res.gained}`;
+    pushFloatTip(tipText, res.isCrit || res.paid);
     if (res.leveledUp) {
       setTimeout(() => toast(`小树升级到 Lv.${res.level} ${res.levelName}`), 500);
     }

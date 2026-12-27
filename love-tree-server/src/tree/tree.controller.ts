@@ -41,6 +41,16 @@ export class TreeController {
     return this.tree.action(user.id, dto.treeId, dto.type);
   }
 
+  @Get('points')
+  points(@CurrentUser() user: { id: string }) {
+    return this.tree.getPoints(user.id);
+  }
+
+  @Post('points/heartbeat')
+  pointsHeartbeat(@CurrentUser() user: { id: string }) {
+    return this.tree.heartbeatPoints(user.id);
+  }
+
   @Roles('admin')
   @Post('event/trigger')
   triggerEvent(@Body() dto: EventTriggerDto) {

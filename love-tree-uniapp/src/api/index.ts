@@ -10,6 +10,8 @@ import type {
   LoginResult,
   NotifyResult,
   OrderResult,
+  PointsHeartbeatResult,
+  PointsInfo,
   RewindResult,
   ShopItem,
   TreeInfo,
@@ -83,6 +85,15 @@ export const api = {
   },
   treeLogs(treeId: number, limit = 50) {
     return request<TreeLog[]>({ url: `/api/tree/logs?treeId=${treeId}&limit=${limit}` });
+  },
+
+  // ---------------- 在线积分 ----------------
+  points() {
+    return request<PointsInfo>({ url: '/api/tree/points' });
+  },
+  /** 在线心跳：服务端按两次心跳的真实间隔累计在线时长并折算积分 */
+  pointsHeartbeat() {
+    return request<PointsHeartbeatResult>({ url: '/api/tree/points/heartbeat', method: 'POST' });
   },
 
   // ---------------- 商城与支付 ----------------

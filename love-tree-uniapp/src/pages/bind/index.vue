@@ -88,7 +88,7 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue';
-import { onShow } from '@dcloudio/uni-app';
+import { onShow, onHide, onUnload } from '@dcloudio/uni-app';
 import {
   treeState,
   initAuth,
@@ -97,6 +97,8 @@ import {
   createSoloTree,
   transplantTree,
   logout,
+  startHeartbeat,
+  stopHeartbeat,
   toast
 } from '../../stores/treeStore';
 import { ART, treeArt } from '../../config/art';
@@ -118,7 +120,16 @@ onShow(() => {
     uni.reLaunch({ url: '/pages/login/index' });
     return;
   }
+  startHeartbeat();
   loadTreeList();
+});
+
+onHide(() => {
+  stopHeartbeat();
+});
+
+onUnload(() => {
+  stopHeartbeat();
 });
 
 function goBack() {

@@ -6,6 +6,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_solo_tree_owner ON couple_trees (user_a_id)
 ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS item_snapshot jsonb;
 ALTER TABLE couple_trees ADD COLUMN IF NOT EXISTS question_snapshot jsonb;
 
+-- 在线积分（按在线时长自动累计，可用于额外浇水 / 施肥）
+ALTER TABLE users ADD COLUMN IF NOT EXISTS points INT NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS points_today INT NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS points_date DATE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS points_heartbeat_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS points_carry_seconds INT NOT NULL DEFAULT 0;
+
 UPDATE shop_orders o SET item_snapshot = jsonb_build_object(
   'id', i.id, 'name', i.name, 'category', i.category,
   'expBonus', i.exp_bonus, 'dailyLimit', i.daily_limit, 'priceCents', o.amount_cents

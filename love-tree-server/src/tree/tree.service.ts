@@ -456,6 +456,7 @@ export class TreeService {
         fertilizeMax: RULES.fertilizeDailyLimit,
         fertilizeLeft: Math.max(0, RULES.fertilizeDailyLimit - fertilizeUsed)
       },
+      points: this.pointsView(meUser, today),
       activeEvent: {
         type: tree.activeEvent,
         questionId: tree.activeEvent === 'treehole' ? tree.activeQuestionId : null
@@ -475,14 +476,94 @@ export class TreeService {
   }
 
   // ---------------------------------------------------------------------------
+  // 在线积分：按在线时长自动累计（心跳），可在免费次数用完后抵扣浇水 / 施肥
+  // ---------------------------------------------------------------------------
+
+  private pointsView(user: UserEntity | null, today = todayStr()) {
+    const sameDay = !!user && user.pointsDate === today;
+    return {
+      balance: user?.points ?? 0,
+      todayEarned: sameDay ? user?.pointsToday ?? 0 : 0,
+      dailyCap: RULES.pointsDailyCap,
+      ratePerMinute: RULES.pointsPerMinute,
+      costs: { water: RULES.pointsWaterCost, fertilize: RULES.pointsFertilizeCost }
+    };
+  }
+
+  async getPoints(userId: string) {
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (!user) throw new BizException('用户不存在', 404);
+    return this.pointsView(user);
+  }
+
+  /**
+   * 在线心跳：服务端按「上次心跳 → 本次心跳」的真实间隔累计在线时长（不信任前端上报的秒数）。
+   * - 间隔在 [Min, Window] 内才计入，超时视为离线/后台挂起，不计分；
+   * - 累计满 60 秒折算 pointsPerMinute 积分，不足 60 秒结余到下次；
+   * - 每人每日最多累计 pointsDailyCap 积分。
+   */
+  async heartbeatPoints(userId: string) {
+    return this.lock.run({ users: [userId] }, async () => {
+      const user = await this.users.findOne({ where: { id: userId } });
+      if (!user) throw new BizException('用户不存在', 404);
+
+      const today = todayStr();
+      if (user.pointsDate !== today) {
+        user.pointsDate = today;
+        user.pointsToday = 0;
+        user.pointsCarrySeconds = 0;
+      }
+
+      const now = Date.now();
+      const last = toDate(user.pointsHeartbeatAt);
+      let gained = 0;
+      let capped = false;
+
+      if (last) {
+        const elapsed = now - last.getTime();
+        if (elapsed >= RULES.pointsHeartbeatMinMs && elapsed <= RULES.pointsHeartbeatWindowMs) {
+          const totalSec = (user.pointsCarrySeconds || 0) + Math.floor(elapsed / 1000);
+          const rawPoints = Math.floor(totalSec / 60) * RULES.pointsPerMinute;
+          const room = Math.max(0, RULES.pointsDailyCap - (user.pointsToday || 0));
+          if (room <= 0) {
+            capped = true;
+            user.pointsCarrySeconds = 0;
+          } else {
+            gained = Math.min(rawPoints, room);
+            user.pointsCarrySeconds = gained === rawPoints ? totalSec % 60 : 0;
+            if (rawPoints > gained) capped = true;
+            user.pointsToday = (user.pointsToday || 0) + gained;
+            user.points = (user.points || 0) + gained;
+          }
+        }
+      }
+      if ((user.pointsToday || 0) >= RULES.pointsDailyCap) capped = true;
+
+      user.pointsHeartbeatAt = new Date(now);
+      await this.users.save(user);
+
+      return {
+        ...this.pointsView(user, today),
+        gained,
+        capped,
+        nextHeartbeatMs: RULES.pointsHeartbeatIntervalMs,
+        nextPointInSeconds: capped ? 0 : 60 - (user.pointsCarrySeconds || 0)
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // 每日动作（浇水 / 施肥）与双人默契暴击
   // ---------------------------------------------------------------------------
 
   async action(userId: string, treeId: number, type: 'water' | 'fertilize') {
-    return this.lock.run({ treeId }, async () => {
+    return this.lock.run({ treeId, users: [userId] }, async () => {
       const tree = await this.getTreeForUser(userId, treeId);
       if (tree.status === 3) throw new BizException('这棵小树已移栽到回忆温室，无法继续操作');
       if (tree.status !== 1) throw new BizException('小树正在休眠中，暂时无法操作');
+
+      const user = await this.users.findOne({ where: { id: userId } });
+      if (!user) throw new BizException('用户不存在', 404);
 
       const today = todayStr();
       let row = await this.daily.findOne({ where: { treeId: tree.id, userId, actionDate: today } });
@@ -491,8 +572,23 @@ export class TreeService {
       }
       const limit = type === 'water' ? RULES.waterDailyLimit : RULES.fertilizeDailyLimit;
       const used = type === 'water' ? row.waterCount : row.fertilizeCount;
+      const label = type === 'water' ? '浇水' : '施肥';
+
+      // 免费次数用完后，改用在线积分抵扣（浇水 10 / 施肥 6）
+      let paid = false;
+      let pointsCost = 0;
       if (used >= limit) {
-        throw new BizException(type === 'water' ? '今日浇水次数已用完，明天再来吧～' : '今日施肥次数已用完，明天再来吧～');
+        const cost = type === 'water' ? RULES.pointsWaterCost : RULES.pointsFertilizeCost;
+        const balance = user.points || 0;
+        if (balance < cost) {
+          throw new BizException(
+            `今日${label}次数已用完，积分不足（${label}需 ${cost} 积分，当前 ${balance} 积分；在线每分钟 +${RULES.pointsPerMinute} 积分）`
+          );
+        }
+        paid = true;
+        pointsCost = cost;
+        user.points = balance - cost;
+        await this.users.save(user);
       }
 
       const now = Date.now();
@@ -514,14 +610,15 @@ export class TreeService {
       await this.daily.save(row);
       await this.trees.save(tree);
 
-      const label = type === 'water' ? '浇水' : '施肥';
       const nick = await this.nickname(userId);
-      await this.addLog(
-        tree.id,
-        userId,
-        isCrit ? 'combo' : 'action',
-        isCrit ? `${nick} ${label}触发双人默契暴击，小树成长 +${expToAdd}` : `${nick} 给小树${label}了 (+${expToAdd})`
-      );
+      const logText = isCrit
+        ? paid
+          ? `${nick} 用 ${pointsCost} 积分${label}触发双人默契暴击，小树成长 +${expToAdd}`
+          : `${nick} ${label}触发双人默契暴击，小树成长 +${expToAdd}`
+        : paid
+        ? `${nick} 用 ${pointsCost} 积分给小树${label}了 (+${expToAdd})`
+        : `${nick} 给小树${label}了 (+${expToAdd})`;
+      await this.addLog(tree.id, userId, isCrit ? 'combo' : 'action', logText, paid ? { paid: true, pointsCost } : null);
       await this.logLevelUpIfNeeded(tree, result.leveledUp, levelBefore);
 
       return {
@@ -532,6 +629,9 @@ export class TreeService {
         leveledUp: result.leveledUp,
         levelName: STAGES.find((s) => s.level === tree.level)?.name || '',
         comboExpireAt: tree.comboExpireAt ? tree.comboExpireAt.getTime() : null,
+        paid,
+        pointsCost,
+        points: this.pointsView(user, today),
         daily: {
           waterLeft: Math.max(0, RULES.waterDailyLimit - row.waterCount),
           fertilizeLeft: Math.max(0, RULES.fertilizeDailyLimit - row.fertilizeCount)

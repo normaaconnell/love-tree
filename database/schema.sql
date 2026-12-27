@@ -5,6 +5,12 @@ CREATE TABLE IF NOT EXISTS users (
   nickname VARCHAR(64) NOT NULL,
   avatar VARCHAR(255) NOT NULL DEFAULT '',
   is_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  -- 在线积分：按在线时长自动累计，可用于额外浇水 / 施肥
+  points INT NOT NULL DEFAULT 0,
+  points_today INT NOT NULL DEFAULT 0,
+  points_date DATE DEFAULT NULL,
+  points_heartbeat_at TIMESTAMPTZ DEFAULT NULL,
+  points_carry_seconds INT NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
