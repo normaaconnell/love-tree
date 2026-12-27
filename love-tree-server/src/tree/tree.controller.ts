@@ -1,9 +1,9 @@
 import { Body, Controller, Get, Post, Query } from '@nestjs/common';
 import { TreeService } from './tree.service';
-import { CurrentUser } from '../common/decorators';
+import { CurrentUser, Roles } from '../common/decorators';
 import { BizException } from '../common/biz.exception';
 import {
-  ActionDto, BindDto, EventResolveDto, EventTriggerDto, HoleAnswerDto, HolePeekDto, RenameTreeDto, TreeIdDto
+  ActionDto, BindDto, EventResolveDto, EventTriggerDto, HoleAnswerDto, HoleQuestionDto, RenameTreeDto, TreeIdDto
 } from '../dto';
 
 function parseTreeId(raw: any): number {
@@ -36,9 +36,10 @@ export class TreeController {
     return this.tree.action(user.id, dto.treeId, dto.type);
   }
 
+  @Roles('admin')
   @Post('event/trigger')
-  triggerEvent(@CurrentUser() user: { id: string }, @Body() dto: EventTriggerDto) {
-    return this.tree.triggerEvent(user.id, dto.treeId, dto.eventType);
+  triggerEvent(@Body() dto: EventTriggerDto) {
+    return this.tree.triggerEvent(dto.treeId, dto.eventType);
   }
 
   @Post('event/resolve')
@@ -52,13 +53,13 @@ export class TreeController {
   }
 
   @Post('hole/peek')
-  peekHole(@CurrentUser() user: { id: string }, @Body() dto: HolePeekDto) {
+  peekHole(@CurrentUser() user: { id: string }, @Body() dto: HoleQuestionDto) {
     return this.tree.peekHole(user.id, dto.treeId, dto.questionId);
   }
 
   @Post('hole/skip')
-  skipHole(@CurrentUser() user: { id: string }, @Body() dto: TreeIdDto) {
-    return this.tree.skipHole(user.id, dto.treeId);
+  skipHole(@CurrentUser() user: { id: string }, @Body() dto: HoleQuestionDto) {
+    return this.tree.skipHole(user.id, dto.treeId, dto.questionId);
   }
 
   @Post('rename')

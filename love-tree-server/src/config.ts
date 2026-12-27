@@ -1,11 +1,10 @@
 export const CONFIG = {
   port: parseInt(process.env.PORT || '3001', 10),
   nodeEnv: process.env.NODE_ENV || 'development',
-  dbType: (process.env.DB_TYPE || 'sqlite') as 'sqlite' | 'mysql',
-  dbPath: process.env.DB_PATH || './data/love-tree.sqlite',
+  dbSchema: process.env.DB_SCHEMA || 'public',
   dbHost: process.env.DB_HOST || '127.0.0.1',
-  dbPort: parseInt(process.env.DB_PORT || '3306', 10),
-  dbUser: process.env.DB_USER || 'root',
+  dbPort: parseInt(process.env.DB_PORT || '5432', 10),
+  dbUser: process.env.DB_USER || 'love_tree',
   dbPassword: process.env.DB_PASSWORD || '',
   dbName: process.env.DB_NAME || 'love_tree',
   jwtSecret: process.env.JWT_SECRET || 'change-me-love-tree-secret',
@@ -16,6 +15,17 @@ export const CONFIG = {
   adminUiDist: process.env.ADMIN_UI_DIST || '../love-tree-admin/dist',
   h5UiDist: process.env.H5_UI_DIST || '../love-tree-uniapp/dist/build/h5'
 };
+
+if (!/^[a-z_][a-z0-9_]{0,62}$/.test(CONFIG.dbSchema)) throw new Error('DB_SCHEMA 格式错误');
+
+if (CONFIG.nodeEnv === 'production') {
+  const invalid = [];
+  if (CONFIG.demoLogin) invalid.push('DEMO_LOGIN=false');
+  if (CONFIG.jwtSecret.trim().length < 32 || !process.env.JWT_SECRET) invalid.push('JWT_SECRET');
+  if (!process.env.ADMIN_USER?.trim() || CONFIG.adminUser === 'admin') invalid.push('ADMIN_USER');
+  if (CONFIG.adminPassword.trim().length < 12) invalid.push('ADMIN_PASSWORD');
+  if (invalid.length) throw new Error('生产配置缺失或不安全：' + invalid.join(', '));
+}
 
 /** 成长阶段（与前端 src/config/stages.ts 保持一致） */
 export const STAGES = [

@@ -2,7 +2,6 @@ import { request } from './request';
 import type {
   ActionResult,
   EventResolveResult,
-  EventTriggerResult,
   GreenhouseItem,
   HoleAnswerResult,
   HolePeekResult,
@@ -43,9 +42,6 @@ export const api = {
   action(treeId: number, type: 'water' | 'fertilize') {
     return request<ActionResult>({ url: '/api/tree/action', method: 'POST', data: { treeId, type } });
   },
-  triggerEvent(treeId: number, eventType: 'rainstorm' | 'caterpillar' | 'treehole') {
-    return request<EventTriggerResult>({ url: '/api/tree/event/trigger', method: 'POST', data: { treeId, eventType } });
-  },
   resolveEvent(treeId: number, eventType: 'rainstorm' | 'caterpillar') {
     return request<EventResolveResult>({ url: '/api/tree/event/resolve', method: 'POST', data: { treeId, eventType } });
   },
@@ -59,8 +55,8 @@ export const api = {
   peekHole(treeId: number, questionId: number) {
     return request<HolePeekResult>({ url: '/api/tree/hole/peek', method: 'POST', data: { treeId, questionId } });
   },
-  skipHole(treeId: number) {
-    return request<{ questionId: number; topicLeft: number }>({ url: '/api/tree/hole/skip', method: 'POST', data: { treeId } });
+  skipHole(treeId: number, questionId: number) {
+    return request<{ questionId: number; topicLeft: number }>({ url: '/api/tree/hole/skip', method: 'POST', data: { treeId, questionId } });
   },
   renameTree(treeId: number, treeName: string) {
     return request<{ treeName: string; plateLeft: number }>({

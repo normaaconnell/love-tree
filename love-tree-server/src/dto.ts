@@ -35,7 +35,7 @@ export class HoleAnswerDto {
   @Type(() => Number) @IsInt() @Min(0) choiceIndex: number;
 }
 
-export class HolePeekDto {
+export class HoleQuestionDto {
   @Type(() => Number) @IsInt() @Min(1) treeId: number;
   @Type(() => Number) @IsInt() @Min(1) questionId: number;
 }

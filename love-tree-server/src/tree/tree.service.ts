@@ -1,12 +1,12 @@
 import { Injectable } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In } from 'typeorm';
 import { CoupleTreeEntity } from '../entities/couple-tree.entity';
 import { UserEntity } from '../entities/user.entity';
 import { TreeDailyActionEntity } from '../entities/tree-daily-action.entity';
 import { TreeHoleQuestionEntity } from '../entities/tree-hole-question.entity';
 import { TreeHoleAnswerEntity } from '../entities/tree-hole-answer.entity';
 import { TreeLogEntity } from '../entities/tree-log.entity';
+import { ShopOrderEntity } from '../entities/shop-order.entity';
 import { UserItemEntity } from '../entities/user-item.entity';
 import { BizException } from '../common/biz.exception';
 import { LockService } from '../common/lock.service';
@@ -18,14 +18,15 @@ import {
 
 @Injectable()
 export class TreeService {
+  private get trees() { return this.lock.repo(CoupleTreeEntity); }
+  private get users() { return this.lock.repo(UserEntity); }
+  private get daily() { return this.lock.repo(TreeDailyActionEntity); }
+  private get questions() { return this.lock.repo(TreeHoleQuestionEntity); }
+  private get answers() { return this.lock.repo(TreeHoleAnswerEntity); }
+  private get logs() { return this.lock.repo(TreeLogEntity); }
+  private get userItems() { return this.lock.repo(UserItemEntity); }
+
   constructor(
-    @InjectRepository(CoupleTreeEntity) private readonly trees: Repository<CoupleTreeEntity>,
-    @InjectRepository(UserEntity) private readonly users: Repository<UserEntity>,
-    @InjectRepository(TreeDailyActionEntity) private readonly daily: Repository<TreeDailyActionEntity>,
-    @InjectRepository(TreeHoleQuestionEntity) private readonly questions: Repository<TreeHoleQuestionEntity>,
-    @InjectRepository(TreeHoleAnswerEntity) private readonly answers: Repository<TreeHoleAnswerEntity>,
-    @InjectRepository(TreeLogEntity) private readonly logs: Repository<TreeLogEntity>,
-    @InjectRepository(UserItemEntity) private readonly userItems: Repository<UserItemEntity>,
     private readonly lock: LockService
   ) {}
 
@@ -116,7 +117,7 @@ export class TreeService {
     const nameErr = validateTreeName(treeName);
     if (nameErr) throw new BizException(nameErr);
 
-    return this.lock.run('bind', async () => {
+    return this.lock.run({ users: [userId, partnerId] }, async () => {
       const partner = await this.users.findOne({ where: { id: partnerId } });
       if (!partner) throw new BizException('对方还没有来过小树，先邀请 TA 登录一次吧', 404);
       if (!partner.isVerified) throw new BizException('对方尚未完成实名认证，暂时无法合种');
@@ -135,6 +136,11 @@ export class TreeService {
       if (activeCount >= MAX_ACTIVE_TREES_PER_USER) {
         throw new BizException(`每人同时最多合种 ${MAX_ACTIVE_TREES_PER_USER} 棵小树，先完成或移栽一棵吧`);
       }
+
+      const partnerCount = await this.trees.count({
+        where: [{ userAId: partnerId, status: 1 }, { userBId: partnerId, status: 1 }]
+      });
+      if (partnerCount >= MAX_ACTIVE_TREES_PER_USER) throw new BizException('对方的合种数量已达上限');
 
       const tree = this.trees.create({
         userAId: userId,
@@ -156,12 +162,14 @@ export class TreeService {
   }
 
   async transplant(userId: string, treeId: number) {
-    return this.lock.run(`tree:${treeId}`, async () => {
+    return this.lock.run({ treeId }, async () => {
       const tree = await this.getTreeForUser(userId, treeId);
       if (tree.status === 3) throw new BizException('这棵小树已经在回忆温室里啦', 409);
+      await this.lock.repo(ShopOrderEntity).update({ treeId: tree.id, status: 0 }, { status: 3, remark: '移栽后取消' });
       tree.status = 3;
       tree.activeEvent = 'none';
       tree.activeQuestionId = null;
+      tree.questionSnapshot = null;
       tree.comboExpireAt = null;
       tree.lastActorId = null;
       await this.trees.save(tree);
@@ -241,7 +249,7 @@ export class TreeService {
 
     let question = null;
     if (tree.activeEvent === 'treehole' && tree.activeQuestionId) {
-      const q = await this.questions.findOne({ where: { id: tree.activeQuestionId } });
+      const q = tree.questionSnapshot;
       if (q) {
         const ans = await this.answers.findOne({ where: { treeId: tree.id, questionId: q.id } });
         const myAns = isA ? ans?.userAChoice : ans?.userBChoice;
@@ -263,6 +271,16 @@ export class TreeService {
         };
       }
     }
+
+    const lastResult = await this.logs.findOne({
+      where: { treeId: tree.id, type: 'hole_result' }, order: { id: 'DESC' }
+    });
+    const result = lastResult?.payload;
+    const lastQuestion = result ? {
+      id: result.id, stage: result.stage, question: result.question, options: result.options,
+      myChoiceIndex: isA ? result.a : result.b, partnerChoiceIndex: isA ? result.b : result.a,
+      myAnswered: true, partnerAnswered: true, peeked: false
+    } : null;
 
     const recentLogs = await this.logs.find({ where: { treeId: tree.id }, order: { id: 'DESC' }, take: 20 });
     const now = Date.now();
@@ -303,6 +321,7 @@ export class TreeService {
         questionId: tree.activeEvent === 'treehole' ? tree.activeQuestionId : null
       },
       question,
+      lastQuestion,
       stock,
       logs: recentLogs.map((l) => ({ id: l.id, type: l.type, actorId: l.actorId, text: l.content, payload: l.payload, time: l.createdAt })),
       effects: effectLogs.map((l) => ({
@@ -320,7 +339,7 @@ export class TreeService {
   // ---------------------------------------------------------------------------
 
   async action(userId: string, treeId: number, type: 'water' | 'fertilize') {
-    return this.lock.run(`tree:${treeId}`, async () => {
+    return this.lock.run({ treeId }, async () => {
       const tree = await this.getTreeForUser(userId, treeId);
       if (tree.status === 3) throw new BizException('这棵小树已移栽到回忆温室，无法继续操作');
       if (tree.status !== 1) throw new BizException('小树正在休眠中，暂时无法操作');
@@ -382,7 +401,7 @@ export class TreeService {
 
   /** 使用时光回溯露：恢复今日已用完的浇水、施肥次数各 1 次 */
   async useRewind(userId: string, treeId: number) {
-    return this.lock.run(`tree:${treeId}`, async () => {
+    return this.lock.run({ treeId }, async () => {
       const tree = await this.getTreeForUser(userId, treeId);
       if (tree.status !== 1) throw new BizException('小树不在正常合种状态');
       const inv = await this.userItems.findOne({ where: { treeId: tree.id, userId, itemId: ITEMS.rewind } });
@@ -414,15 +433,16 @@ export class TreeService {
   // 突发事件
   // ---------------------------------------------------------------------------
 
-  async triggerEvent(userId: string, treeId: number, eventType: 'rainstorm' | 'caterpillar' | 'treehole', allowNonMember = false) {
-    return this.lock.run(`tree:${treeId}`, async () => {
-      let tree: CoupleTreeEntity;
-      if (allowNonMember) {
-        tree = await this.trees.findOne({ where: { id: Number(treeId) } });
-        if (!tree) throw new BizException('小树不存在', 404);
-      } else {
-        tree = await this.getTreeForUser(userId, treeId);
-      }
+  private setQuestion(tree: CoupleTreeEntity, q: TreeHoleQuestionEntity) {
+    const { id, stage, question, options } = q;
+    tree.activeQuestionId = id;
+    tree.questionSnapshot = { id, stage, question, options };
+  }
+
+  async triggerEvent(treeId: number, eventType: 'rainstorm' | 'caterpillar' | 'treehole') {
+    return this.lock.run({ treeId }, async () => {
+      const tree = await this.trees.findOneBy({ id: treeId });
+      if (!tree) throw new BizException('小树不存在', 404);
       if (tree.status !== 1) throw new BizException('小树不在正常合种状态');
       // 任何未处理完的事件（含树洞未答完）都不允许被新事件覆盖
       if (tree.activeEvent !== 'none') {
@@ -447,9 +467,10 @@ export class TreeService {
       if (eventType === 'treehole') {
         const q = await this.pickQuestion(tree);
         if (!q) throw new BizException('题库里的题目都被你们答完啦，等管理后台补充新题吧');
-        tree.activeQuestionId = q.id;
+        this.setQuestion(tree, q);
       } else {
         tree.activeQuestionId = null;
+        tree.questionSnapshot = null;
       }
       tree.activeEvent = eventType;
       await this.trees.save(tree);
@@ -466,13 +487,14 @@ export class TreeService {
   }
 
   async resolveEvent(userId: string, treeId: number, eventType: 'rainstorm' | 'caterpillar') {
-    return this.lock.run(`tree:${treeId}`, async () => {
+    return this.lock.run({ treeId }, async () => {
       const tree = await this.getTreeForUser(userId, treeId);
       if (tree.status !== 1) throw new BizException('小树不在正常合种状态');
       if (tree.activeEvent !== eventType) throw new BizException('当前没有这个突发事件待处理', 409);
 
       tree.activeEvent = 'none';
       tree.activeQuestionId = null;
+      tree.questionSnapshot = null;
       const levelBefore = tree.level;
       const result = this.applyExp(tree, RULES.eventExp);
       await this.trees.save(tree);
@@ -510,13 +532,13 @@ export class TreeService {
   }
 
   async answerHole(userId: string, treeId: number, questionId: number, choiceIndex: number) {
-    return this.lock.run(`tree:${treeId}`, async () => {
+    return this.lock.run({ treeId }, async () => {
       const tree = await this.getTreeForUser(userId, treeId);
       if (tree.status !== 1) throw new BizException('小树不在正常合种状态');
       if (tree.activeEvent !== 'treehole' || tree.activeQuestionId !== Number(questionId)) {
         throw new BizException('这道树洞题已经结束啦，刷新看看新动态吧', 409);
       }
-      const q = await this.questions.findOne({ where: { id: Number(questionId) } });
+      const q = tree.questionSnapshot;
       if (!q) throw new BizException('题目不存在', 404);
       if (choiceIndex < 0 || choiceIndex >= q.options.length) throw new BizException('选项不合法');
 
@@ -551,6 +573,7 @@ export class TreeService {
       if (bothAnswered) {
         tree.activeEvent = 'none';
         tree.activeQuestionId = null;
+        tree.questionSnapshot = null;
       }
       await this.trees.save(tree);
 
@@ -558,7 +581,10 @@ export class TreeService {
       if (!partnerAnsweredBefore) {
         await this.addLog(tree.id, userId, 'hole', `${nick} 完成了「树洞问答」，破冰成长 +${gained}`);
       } else {
-        await this.addLog(tree.id, userId, 'hole', `${nick} 也回答了树洞问题，彼此的选择已解锁`);
+        await this.addLog(tree.id, userId, 'hole_result', `${nick} 也回答了树洞问题，彼此的选择已解锁`, {
+          id: q.id, stage: q.stage, question: q.question, options: q.options,
+          a: ans.userAChoice, b: ans.userBChoice
+        });
       }
       await this.logLevelUpIfNeeded(tree, leveledUp, levelBefore);
 
@@ -578,7 +604,7 @@ export class TreeService {
   }
 
   async peekHole(userId: string, treeId: number, questionId: number) {
-    return this.lock.run(`tree:${treeId}`, async () => {
+    return this.lock.run({ treeId }, async () => {
       const tree = await this.getTreeForUser(userId, treeId);
       if (tree.status !== 1) throw new BizException('小树不在正常合种状态');
       if (tree.activeEvent !== 'treehole' || tree.activeQuestionId !== Number(questionId)) {
@@ -589,6 +615,8 @@ export class TreeService {
 
       const isA = tree.userAId === userId;
       const ans = await this.ensureAnswerRow(tree.id, Number(questionId));
+      if (isA ? ans.aPeeked : ans.bPeeked) throw new BizException('本题已使用偷看卡', 409);
+      if ((isA ? ans.userAChoice : ans.userBChoice) != null) throw new BizException('本题已作答', 409);
       if (isA) ans.aPeeked = true;
       else ans.bPeeked = true;
       await this.answers.save(ans);
@@ -612,11 +640,16 @@ export class TreeService {
   }
 
   /** 使用话题锦囊：换一道新题 */
-  async skipHole(userId: string, treeId: number) {
-    return this.lock.run(`tree:${treeId}`, async () => {
+  async skipHole(userId: string, treeId: number, questionId: number) {
+    return this.lock.run({ treeId }, async () => {
       const tree = await this.getTreeForUser(userId, treeId);
       if (tree.status !== 1) throw new BizException('小树不在正常合种状态');
       if (tree.activeEvent !== 'treehole' || !tree.activeQuestionId) throw new BizException('当前没有进行中的树洞问答', 409);
+      if (tree.activeQuestionId !== questionId) throw new BizException('题目已更新，请刷新后重试', 409);
+      const answer = await this.answers.findOneBy({ treeId: tree.id, questionId });
+      if (answer?.userAChoice != null || answer?.userBChoice != null) {
+        throw new BizException('已有一方作答，不能再换题', 409);
+      }
       const inv = await this.userItems.findOne({ where: { treeId: tree.id, userId, itemId: ITEMS.topic } });
       if (!inv || inv.quantity <= 0) throw new BizException('还没有话题锦囊，先去商城买一个吧', 402);
 
@@ -625,7 +658,7 @@ export class TreeService {
 
       inv.quantity -= 1;
       await this.userItems.save(inv);
-      tree.activeQuestionId = newQ.id;
+      this.setQuestion(tree, newQ);
       await this.trees.save(tree);
       const nick = await this.nickname(userId);
       await this.addLog(tree.id, userId, 'hole', `${nick} 使用了话题锦囊，换了一道新的树洞问题`);
@@ -639,7 +672,7 @@ export class TreeService {
   // ---------------------------------------------------------------------------
 
   async renameTree(userId: string, treeId: number, treeName: string) {
-    return this.lock.run(`tree:${treeId}`, async () => {
+    return this.lock.run({ treeId }, async () => {
       const tree = await this.getTreeForUser(userId, treeId);
       if (tree.status !== 1) throw new BizException('小树不在正常合种状态');
       const nameErr = validateTreeName(treeName);

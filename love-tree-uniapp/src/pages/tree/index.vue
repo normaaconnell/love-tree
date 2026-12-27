@@ -149,10 +149,6 @@
         <image class="side-icon" :src="ART.ui.greenhouse" mode="aspectFit" />
         <text class="side-txt">温室</text>
       </view>
-      <view class="side-btn" @tap="cycleDebugEvent">
-        <image class="side-icon" :src="ART.ui.bolt" mode="aspectFit" />
-        <text class="side-txt">测事件</text>
-      </view>
     </view>
 
     <!-- 3. 底部操作栏 -->
@@ -246,7 +242,7 @@
           <text>彼此的选择已互见，知道啦</text>
         </view>
 
-        <view v-if="activeEvent === 'treehole'" class="topic-bar" @tap="onSkip">
+        <view v-if="info.question?.id === holeQuestion.id && !holeQuestion.myAnswered && !holeQuestion.partnerAnswered" class="topic-bar" @tap="onSkip">
           <text>
             不想答这题？用话题锦囊换一题（{{
               info.stock.topic > 0 ? `剩 ${info.stock.topic} 个` : '¥3 换题'
@@ -328,6 +324,9 @@
           <text class="sheet-title p-title">我们的互动记录</text>
         </view>
         <scroll-view scroll-y class="log-scroll">
+          <view v-if="info.lastQuestion" class="log-item" @tap="reviewLastQuestion">
+            <text class="log-text">回顾上次树洞问答 · {{ info.lastQuestion.question }} ›</text>
+          </view>
           <view v-for="log in info.logs" :key="log.id" class="log-item" :class="'log-' + log.type">
             <text class="log-time">{{ formatTime(log.time) }}</text>
             <text class="log-text">{{ log.text }}</text>
@@ -371,7 +370,6 @@ import {
   stageProgress,
   initAuth,
   doDailyAction,
-  triggerEvent,
   resolveCrisisEvent,
   answerTreeHole,
   handlePeekAnswer,
@@ -407,8 +405,6 @@ const whisperText = ref('');
 const comboCountdown = ref('');
 const nowTs = ref(Date.now());
 
-const debugEvents = ['rainstorm', 'caterpillar', 'treehole'] as const;
-let debugIdx = 0;
 let clockTimer: ReturnType<typeof setInterval> | null = null;
 
 const info = computed(() => treeState.info);
@@ -440,6 +436,8 @@ const holeQuestion = computed<HoleQuestionView | null>(() => {
   const live = info.value?.question || null;
   const snap = holeSnapshot.value;
   if (!snap) return live;
+  const completed = info.value?.lastQuestion;
+  if (completed?.id === snap.id) return completed;
   if (live && live.id === snap.id) {
     return {
       ...live,
@@ -562,6 +560,13 @@ function handleEventClick() {
   } else {
     resolveCrisisEvent();
   }
+}
+
+function reviewLastQuestion() {
+  if (!info.value?.lastQuestion) return;
+  holeSnapshot.value = info.value.lastQuestion;
+  showLogs.value = false;
+  showTreeHoleModal.value = true;
 }
 
 function openHoleModal() {
@@ -699,18 +704,6 @@ function handleH5Invite() {
   PlatformAdapter.invitePartner(`我刚照顾了我们的小树「${info.value?.tree.treeName || ''}」，2 小时内你来互动有双倍默契哦～`);
 }
 
-async function cycleDebugEvent() {
-  const type = debugEvents[debugIdx % debugEvents.length];
-  debugIdx++;
-  const res = await triggerEvent(type);
-  if (res) {
-    if (res.autoResolved) {
-      toast('自动防雨棚生效，替你们挡住了暴雨');
-    } else if (res.eventType === 'treehole') {
-      openHoleModal();
-    }
-  }
-}
 </script>
 
 <style scoped>

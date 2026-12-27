@@ -147,6 +147,7 @@ export function initAuth(): boolean {
 }
 
 function applyLogin(token: string, user: UserInfo) {
+  resetTreeSession();
   treeState.token = token;
   treeState.user = user;
   uni.setStorageSync(TOKEN_KEY, token);
@@ -198,15 +199,26 @@ export function loginByWeixinCode(): Promise<boolean> {
   });
 }
 
-export function logout() {
-  stopPolling();
-  treeState.token = '';
-  treeState.user = null;
+let infoRequest = 0;
+
+function resetTreeSession() {
+  ++infoRequest;
   treeState.treeId = 0;
   treeState.info = null;
   treeState.treeList = [];
   treeState.greenhouse = [];
+  treeState.greenhouseCount = 0;
+  treeState.shopItems = [];
+  treeState.activeEffect = '';
+  treeState.floatTips = [];
   seenEffectIds.clear();
+  stopPolling();
+}
+
+export function logout() {
+  resetTreeSession();
+  treeState.token = '';
+  treeState.user = null;
   uni.removeStorageSync(TOKEN_KEY);
   uni.removeStorageSync(USER_KEY);
   uni.removeStorageSync(TREE_KEY);
@@ -269,10 +281,28 @@ export function stopPolling() {
 // 树数据
 // ---------------------------------------------------------------------------
 
-export async function loadInfo(treeId?: number, opts: { trackEffects?: boolean } = {}): Promise<TreeInfo> {
+export async function loadInfo(treeId?: number, opts: { trackEffects?: boolean; initial?: boolean } = {}): Promise<TreeInfo> {
   const id = Number(treeId || treeState.treeId);
   if (!id) throw new Error('treeId 缺失');
+  const requestId = ++infoRequest;
   const info = await api.treeInfo(id);
+  if (requestId !== infoRequest) return info;
+  if (info.tree.status !== 1) {
+    if (Number(uni.getStorageSync(TREE_KEY)) === id) uni.removeStorageSync(TREE_KEY);
+    if (treeState.treeId === id) {
+      stopPolling();
+      treeState.treeId = 0;
+      treeState.info = null;
+      treeState.activeEffect = '';
+      treeState.floatTips = [];
+      if (!opts.initial) {
+        toast(info.tree.status === 3 ? '小树已移栽到回忆温室' : '小树已暂停合种');
+        // 重新进入以清除上一棵树的弹窗与答案，重新选择活跃树或去绑定页。
+        uni.reLaunch({ url: '/pages/tree/index' });
+      }
+    }
+    return info;
+  }
   treeState.treeId = info.tree.id;
   treeState.info = info;
   uni.setStorageSync(TREE_KEY, info.tree.id);
@@ -294,10 +324,16 @@ export async function refresh(): Promise<void> {
 export async function resolveInitialTree(preferTreeId?: number): Promise<'tree' | 'bind'> {
   const stored = Number(uni.getStorageSync(TREE_KEY)) || 0;
   const candidates = Array.from(new Set([preferTreeId, treeState.treeId, stored].filter((x): x is number => !!x && Number.isInteger(x))));
+  stopPolling();
+  if (preferTreeId && preferTreeId !== treeState.treeId) {
+    ++infoRequest;
+    treeState.info = null;
+    treeState.treeId = 0;
+  }
   for (const id of candidates) {
     try {
-      await loadInfo(id);
-      return 'tree';
+      const info = await loadInfo(id, { initial: true });
+      if (info.tree.status === 1) return 'tree';
     } catch {
       /* 尝试下一棵 */
     }
@@ -306,9 +342,9 @@ export async function resolveInitialTree(preferTreeId?: number): Promise<'tree' 
     const res = await api.treeList();
     treeState.treeList = res.active;
     treeState.greenhouseCount = res.greenhouseCount;
-    if (res.active.length > 0) {
-      await loadInfo(res.active[0].treeId);
-      return 'tree';
+    for (const candidate of res.active) {
+      const info = await loadInfo(candidate.treeId, { initial: true });
+      if (info.tree.status === 1) return 'tree';
     }
   } catch (e: any) {
     toast(errText(e));
@@ -341,6 +377,7 @@ export async function transplantTree(treeId: number): Promise<boolean> {
   try {
     await api.transplant(treeId);
     if (treeState.treeId === treeId) {
+      ++infoRequest;
       treeState.treeId = 0;
       treeState.info = null;
       uni.removeStorageSync(TREE_KEY);
@@ -398,24 +435,6 @@ export async function doDailyAction(type: 'water' | 'fertilize') {
 // ---------------------------------------------------------------------------
 // 突发事件
 // ---------------------------------------------------------------------------
-
-export async function triggerEvent(type: 'rainstorm' | 'caterpillar' | 'treehole') {
-  if (treeState.loading) return null;
-  treeState.loading = true;
-  try {
-    const res = await api.triggerEvent(treeState.treeId, type);
-    if (res.autoResolved) {
-      pushFloatTip('防雨棚挡住了暴雨');
-    }
-    await loadInfo(treeState.treeId, { trackEffects: true });
-    return res;
-  } catch (e: any) {
-    toast(errText(e));
-    return null;
-  } finally {
-    treeState.loading = false;
-  }
-}
 
 export async function resolveCrisisEvent() {
   const info = treeState.info;
@@ -488,12 +507,18 @@ export async function handlePeekAnswer(): Promise<boolean> {
 export async function skipHoleQuestion(): Promise<boolean> {
   const info = treeState.info;
   if (!info || info.activeEvent.type !== 'treehole') return false;
+  const q = info.question;
+  if (!q || q.myAnswered || q.partnerAnswered) {
+    toast('已有一方作答，不能再换题');
+    return false;
+  }
   if (info.stock.topic <= 0) {
     const bought = await buyItem('topic');
     if (!bought) return false;
   }
   try {
-    await api.skipHole(treeState.treeId);
+    if (treeState.treeId !== info.tree.id) return false;
+    await api.skipHole(info.tree.id, q.id);
     toast('已用话题锦囊换了一道新题');
     await loadInfo(treeState.treeId, { trackEffects: true });
     return true;

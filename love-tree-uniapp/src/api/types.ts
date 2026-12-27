@@ -87,6 +87,7 @@ export interface TreeInfo {
     questionId: number | null;
   };
   question: HoleQuestionView | null;
+  lastQuestion: HoleQuestionView | null;
   stock: StockInfo;
   logs: TreeLog[];
   effects: TreeEffect[];
@@ -101,14 +102,6 @@ export interface ActionResult {
   levelName: string;
   comboExpireAt: number;
   daily: { waterLeft: number; fertilizeLeft: number };
-}
-
-export interface EventTriggerResult {
-  autoResolved: boolean;
-  eventType: string;
-  activeEvent: string;
-  questionId?: number | null;
-  umbrellaLeft?: number;
 }
 
 export interface EventResolveResult {

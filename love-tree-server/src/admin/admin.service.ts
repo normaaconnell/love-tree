@@ -73,13 +73,8 @@ export class AdminService {
 
   async createQuestion(dto: QuestionDto) {
     const data = this.validateQuestion(dto);
-    const maxRow = await this.questions
-      .createQueryBuilder('q')
-      .select('MAX(q.id)', 'max')
-      .getRawOne();
-    const id = Number(maxRow?.max || 0) + 1;
     const saved = await this.questions.save(
-      this.questions.create({ id, ...data, isActive: dto.isActive !== false })
+      this.questions.create({ ...data, isActive: dto.isActive !== false })
     );
     return this.toQuestion(saved);
   }
@@ -164,7 +159,7 @@ export class AdminService {
         treeId: o.treeId,
         buyerId: o.buyerId,
         itemId: o.itemId,
-        itemName: itemMap.get(o.itemId) || o.itemId,
+        itemName: o.itemSnapshot?.name || itemMap.get(o.itemId) || o.itemId,
         amountCents: o.amountCents,
         amountYuan: +(o.amountCents / 100).toFixed(2),
         payChannel: o.payChannel,
@@ -178,24 +173,7 @@ export class AdminService {
   }
 
   async compensate(dto: CompensateDto) {
-    const tree = await this.trees.findOne({ where: { id: Number(dto.treeId) } });
-    if (!tree) throw new BizException('小树不存在', 404);
-    if (!dto.itemId && !dto.exp) throw new BizException('请至少填写要补发的道具或成长值');
-
-    const buyerId = dto.buyerId || tree.userAId;
-    if (buyerId !== tree.userAId && buyerId !== tree.userBId) throw new BizException('被补发用户不是这棵树的合种人');
-    const reason = (dto.reason || '').trim() || '客诉补发';
-
-    const result: any = { treeId: tree.id, buyerId, reason };
-    if (dto.itemId) {
-      const item = await this.items.findOne({ where: { id: dto.itemId } });
-      if (!item) throw new BizException('要补发的道具不存在', 404);
-      result.gift = await this.shopService.compensateGift(tree.id, buyerId, item.id, reason);
-    }
-    if (dto.exp) {
-      result.exp = await this.shopService.compensateExp(tree.id, dto.exp, reason);
-    }
-    return result;
+    return this.shopService.compensate(dto);
   }
 
   // ---------------------------------------------------------------------------
@@ -250,7 +228,7 @@ export class AdminService {
   }
 
   async triggerEvent(treeId: number, eventType: 'rainstorm' | 'caterpillar' | 'treehole') {
-    return this.treeService.triggerEvent('admin', treeId, eventType, true);
+    return this.treeService.triggerEvent(treeId, eventType);
   }
 
   // ---------------------------------------------------------------------------
@@ -267,13 +245,13 @@ export class AdminService {
       this.trees.count({ where: { status: 1 } }),
       this.trees.count({ where: { status: 3 } }),
       this.trees.count({ where: { createdAt: MoreThanOrEqual(todayStart) } }),
-      this.orders.count({ where: { status: 1, createdAt: MoreThanOrEqual(todayStart) } })
+      this.orders.count({ where: { status: 1, paidAt: MoreThanOrEqual(todayStart) } })
     ]);
 
     const allPaid = await this.orders.find({ where: { status: 1 } });
     const paid = allPaid.filter((o) => o.payChannel !== 'admin_gift');
     const revenueCents = paid.reduce((a, o) => a + o.amountCents, 0);
-    const todayRevenueCents = paid.filter((o) => new Date(o.createdAt).getTime() >= todayStart.getTime()).reduce((a, o) => a + o.amountCents, 0);
+    const todayRevenueCents = paid.filter((o) => new Date(o.paidAt).getTime() >= todayStart.getTime()).reduce((a, o) => a + o.amountCents, 0);
     const buyers = new Set(paid.map((o) => o.buyerId));
     const arppu = buyers.size > 0 ? +(revenueCents / buyers.size / 100).toFixed(2) : 0;
 
@@ -289,10 +267,10 @@ export class AdminService {
     const itemsRanking = [...rankMap.values()].sort((a, b) => b.count - a.count || b.amountCents - a.amountCents);
 
     const weekLogs = await this.logs.find({
-      where: { createdAt: MoreThanOrEqual(weekStart), type: In(['action', 'combo', 'hole', 'event']) }
+      where: { createdAt: MoreThanOrEqual(weekStart), type: In(['action', 'combo', 'hole', 'hole_result', 'event']) }
     });
     const weekTrees = await this.trees.find({ where: { createdAt: MoreThanOrEqual(weekStart) } });
-    const weekOrders = await this.orders.find({ where: { status: 1, createdAt: MoreThanOrEqual(weekStart) } });
+    const weekOrders = await this.orders.find({ where: { status: 1, paidAt: MoreThanOrEqual(weekStart) } });
 
     const dailyTrend = [];
     for (let i = 6; i >= 0; i--) {
@@ -304,9 +282,9 @@ export class AdminService {
         date,
         binds: weekTrees.filter((t) => new Date(t.createdAt).getTime() >= dayStart && new Date(t.createdAt).getTime() < dayEnd).length,
         activeActions: weekLogs.filter((l) => new Date(l.createdAt).getTime() >= dayStart && new Date(l.createdAt).getTime() < dayEnd).length,
-        paidOrders: weekOrders.filter((o) => new Date(o.createdAt).getTime() >= dayStart && new Date(o.createdAt).getTime() < dayEnd).length,
+        paidOrders: weekOrders.filter((o) => new Date(o.paidAt).getTime() >= dayStart && new Date(o.paidAt).getTime() < dayEnd).length,
         revenueCents: weekOrders
-          .filter((o) => o.payChannel !== 'admin_gift' && new Date(o.createdAt).getTime() >= dayStart && new Date(o.createdAt).getTime() < dayEnd)
+          .filter((o) => o.payChannel !== 'admin_gift' && new Date(o.paidAt).getTime() >= dayStart && new Date(o.paidAt).getTime() < dayEnd)
           .reduce((a, o) => a + o.amountCents, 0)
       });
     }

@@ -12,7 +12,7 @@ export class TreeDailyActionEntity {
   @Column({ name: 'user_id', type: 'varchar', length: 64 })
   userId: string;
 
-  @Column({ name: 'action_date', type: 'varchar', length: 10 })
+  @Column({ name: 'action_date', type: 'date' })
   actionDate: string;
 
   @Column({ name: 'water_count', type: 'int', default: 0 })

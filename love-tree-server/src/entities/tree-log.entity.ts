@@ -18,9 +18,9 @@ export class TreeLogEntity {
   @Column({ type: 'varchar', length: 255 })
   content: string;
 
-  @Column({ name: 'payload_json', type: 'simple-json', nullable: true })
+  @Column({ name: 'payload_json', type: 'jsonb', nullable: true })
   payload: Record<string, any> | null;
 
-  @CreateDateColumn({ name: 'created_at', type: 'datetime' })
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 }

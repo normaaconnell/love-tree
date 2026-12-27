@@ -6,7 +6,7 @@
 
 - 产品策划与数值体系 → `docs/01-项目策划与整体规划书.md`
 - 接口清单、架构与业务规则 → `docs/02-后端接口清单与技术架构.md`
-- 后端服务、管理后台、H5 前端均已实现并通过端到端测试（177 项断言）。
+- 后端接口通过 PostgreSQL 端到端测试（208 项断言）。
 
 ## 目录结构
 
@@ -19,15 +19,18 @@ love-tree-project-package/
 │   ├── 02-后端接口清单与技术架构.md      # 已落地的架构、全部接口、规则与生产接入清单
 │   └── 心动小树-美术风格提案.md          # 纸艺绘本风锚点、色板、资产规格、特效规范与禁忌
 ├── database/
-│   └── schema.sql                       # MySQL 8.0 建表 + 种子数据（9 张表、8 个道具、4 道题、演示用户/树）
-├── love-tree-server/                    # 后端：NestJS 12 + TypeORM（开发 SQLite / 生产 MySQL 8.0）
+│   ├── schema.sql                       # PostgreSQL 表结构及索引
+│   ├── snapshots.sql                    # 订单与进行中题目的快照升级
+│   ├── seed.sql                         # 商品与题库
+│   └── demo.sql                         # 可选演示数据
+├── love-tree-server/                    # 后端：NestJS 12 + TypeORM + PostgreSQL
 │   ├── src/
 │   │   ├── main.ts / app.module.ts / config.ts
-│   │   ├── common/                      # 鉴权守卫、统一响应/异常、串行锁、Token、违规词
+│   │   ├── common/                      # 鉴权守卫、统一响应/异常、事务和行锁、Token、违规词
 │   │   ├── entities/                    # 9 个实体（与 schema.sql 对齐）
-│   │   ├── auth/ tree/ shop/ admin/ seed/
+│   │   ├── auth/ tree/ shop/ admin/
 │   │   └── dto.ts
-│   ├── test/e2e.mjs                     # 全链路 e2e 测试脚本（177 项断言）
+│   ├── test/e2e.mjs                     # 全链路 e2e 测试脚本（208 项断言）
 │   ├── .env.example
 │   └── package.json
 ├── love-tree-uniapp/                    # 前端：Uni-app (Vue 3 + TS + Vite)
@@ -49,7 +52,15 @@ love-tree-project-package/
 
 ## 快速开始
 
-环境要求：**Node.js 20+（建议 22）**、**pnpm 9+**。本地默认使用 SQLite，**不需要安装 MySQL / Redis**。
+使用 Node.js 22.13+、pnpm 9+ 和 PostgreSQL 17。数据库连接参数见 `love-tree-server/.env.example`。
+
+### 数据库准备
+
+- 本机 Windows 项目已配置便携式 PostgreSQL 17。重启电脑后，在 `love-tree-server` 目录运行 `pnpm db:start`，再执行 `pnpm start`。数据目录为 `data/pg17`，请保留整个 `data` 目录以及本地 `.env`，不要提交到 Git。
+- 新环境先创建 PostgreSQL 数据库和应用账号，授权该账号在目标 schema 中建表。复制 `.env.example` 为 `.env`，填写连接信息。安装依赖后执行 `pnpm db:init` 创建表、商品和题库。开发环境开启演示登录时，空库会生成演示账号。
+- 迁移旧版 SQLite 时先停旧服务，使用空的目标库，直接执行 `pnpm db:import`，跳过 `db:init`。默认只读导入 `data/love-tree.sqlite`，可在命令后指定路径。目标表已有数据会中止。导入在单个事务中校验行数并同步自增编号。
+- 已有 PostgreSQL 库升级时，停旧服务后执行 `pnpm db:migrate`，再启动新版。旧订单和进行中题目按迁移时的配置补齐快照。
+- 服务启动时不自动改表，也不自动覆盖商品或账号。
 
 ### 方式一：一条命令跑完整套（H5 + 管理后台 + API，推荐体验）
 
@@ -57,7 +68,7 @@ love-tree-project-package/
 # 1) 构建前端与管理后台（首次需要安装依赖，网络慢时耐心等待）
 cd love-tree-uniapp && pnpm install && pnpm build:h5 && pnpm build:mp-weixin
 cd ../love-tree-admin && pnpm install && pnpm build
-# 2) 启动后端（自动建库、自动写入演示数据，并托管 H5 与管理后台）
+# 2) 启动后端（完成数据库准备后，托管 H5 与管理后台）
 cd ../love-tree-server && pnpm install && pnpm build && pnpm start
 ```
 
@@ -69,7 +80,7 @@ cd ../love-tree-server && pnpm install && pnpm build && pnpm start
 | 管理后台 | http://localhost:3001/admin-ui/ |
 | API 根地址 | http://localhost:3001/api |
 
-> 注：`pnpm build:mp-weixin` 是给微信开发者工具用的产物，纯 H5 体验可跳过；`love-tree-server/pnpm start` 读取 `.env`（没有则用默认值：`PORT=3001`、`DB_TYPE=sqlite`、`DB_PATH=./data/love-tree.sqlite`，可先 `cp .env.example .env` 再改）。
+> 默认 API 端口为 3001，若在后端 .env 指定 PORT，请按实际端口访问。两个 Vite 开发代理启动时自动读取该端口。纯 H5 体验可跳过小程序构建。
 
 ### 方式二：开发模式
 
@@ -99,9 +110,11 @@ cd love-tree-admin && pnpm dev
 cd love-tree-server
 pnpm build
 pnpm test:e2e
+cd ../love-tree-uniapp
+pnpm test:store
 ```
 
-测试使用独立端口（3199）与独立 SQLite 文件，不污染开发数据；覆盖登录鉴权、绑定约束、每日次数与默契暴击、事件触发/化解、树洞盲答与偷看卡、道具购买与限购、支付回调幂等、补发、看板、移栽与温室等 **177 项断言**。
+测试使用独立端口（3199）与随机命名的 PostgreSQL schema（需要数据库 CREATE 权限，结束后自动清理），不污染开发数据；覆盖登录鉴权、绑定约束、每日次数与默契暴击、事件触发/化解、树洞盲答与偷看卡、道具购买与限购、支付回调幂等、补发、看板、移栽与温室等 **208 项断言**。
 
 ## 相比原始原型已落地 / 修正的内容
 
@@ -130,10 +143,10 @@ pnpm test:e2e
 
 ## 生产上线清单（详见 docs/02 第四节）
 
-1. `.env` 切 MySQL：`DB_TYPE=mysql` + `DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME`，并导入 `database/schema.sql`。
-2. 修改 `JWT_SECRET`、`ADMIN_USER`、`ADMIN_PASSWORD`，生产设 `DEMO_LOGIN=false`。
+1. 设置 PostgreSQL 的 DB_HOST、DB_PORT、DB_USER、DB_PASSWORD、DB_NAME 和 DB_SCHEMA。按下一项配置生产模式后执行 pnpm db:init 初始化新库。
+2. 设 `NODE_ENV=production` 和 `DEMO_LOGIN=false`。启动时检查 `JWT_SECRET` 至少 32 字符、`ADMIN_USER` 非默认账号、`ADMIN_PASSWORD` 至少 12 字符。生产模式关闭模拟支付，下单在正式支付接入前返回 503。
 3. C 端登录接入主平台 SSO / 微信 `code2Session`，并同步 `users.is_verified` 实名状态。
-4. 支付接入微信统一下单与验签回调（复用 `applyItemEffect` 幂等发奖逻辑）。
-5. 多实例部署时把 `LockService` 换成 Redis 分布式锁（`lock:tree:{treeId}`）。
+4. 支付接入微信统一下单与验签回调（保留回调的订单状态检查和发奖事务，并处理取消后到账的退款）。
+5. 在 PostgreSQL 上验证并发写入。树、订单、库存和日志使用事务，按用户、树的顺序加行锁。旧库可为 shop_orders 添加 (buyer_id, item_id, paid_at) 联合索引。
 6. 静态资源（树干/树冠高清图、全屏动效）迁至 OSS/COS + CDN，控制小程序分包体积。
 7. 每周 2-3 次突发事件的定时调度（可复用 `TreeService.triggerEvent` 内部方法）。

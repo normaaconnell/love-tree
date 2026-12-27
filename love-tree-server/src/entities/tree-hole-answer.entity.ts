@@ -24,12 +24,12 @@ export class TreeHoleAnswerEntity {
   @Column({ name: 'b_peeked', type: 'boolean', default: false })
   bPeeked: boolean;
 
-  @Column({ name: 'a_answered_at', type: 'datetime', nullable: true })
+  @Column({ name: 'a_answered_at', type: 'timestamptz', nullable: true })
   aAnsweredAt: Date | null;
 
-  @Column({ name: 'b_answered_at', type: 'datetime', nullable: true })
+  @Column({ name: 'b_answered_at', type: 'timestamptz', nullable: true })
   bAnsweredAt: Date | null;
 
-  @CreateDateColumn({ name: 'created_at', type: 'datetime' })
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 }

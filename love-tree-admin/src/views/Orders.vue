@@ -23,6 +23,7 @@
         <option value="0">待支付</option>
         <option value="1">已支付生效</option>
         <option value="2">已退款</option>
+        <option value="3">已取消</option>
       </select>
       <button class="btn ghost" @click="search">查询</button>
       <button class="btn ghost" @click="reset">重置</button>
@@ -53,7 +54,7 @@
             <td><span class="tag slate">{{ o.payChannel }}</span></td>
             <td>
               <span class="tag" :class="o.status === 1 ? 'green' : o.status === 0 ? 'amber' : 'slate'">
-                {{ o.status === 1 ? '已支付' : o.status === 0 ? '待支付' : '已退款' }}
+                {{ o.status === 1 ? '已支付' : o.status === 0 ? '待支付' : o.status === 3 ? '已取消' : '已退款' }}
               </span>
             </td>
             <td class="muted" style="font-size: 12px">{{ fmt(o.paidAt) }}</td>

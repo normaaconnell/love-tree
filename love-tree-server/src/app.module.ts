@@ -14,7 +14,6 @@ import { TreeLogEntity } from './entities/tree-log.entity';
 import { AuthGuard } from './common/auth.guard';
 import { AllExceptionsFilter, TransformInterceptor } from './common/http';
 import { LockService } from './common/lock.service';
-import { SeedService } from './seed/seed.service';
 import { AuthService } from './auth/auth.service';
 import { AuthController } from './auth/auth.controller';
 import { TreeService } from './tree/tree.service';
@@ -38,27 +37,18 @@ export const ALL_ENTITIES = [
 
 @Module({
   imports: [
-    TypeOrmModule.forRoot(
-      CONFIG.dbType === 'mysql'
-        ? {
-            type: 'mysql',
-            host: CONFIG.dbHost,
-            port: CONFIG.dbPort,
-            username: CONFIG.dbUser,
-            password: CONFIG.dbPassword,
-            database: CONFIG.dbName,
-            entities: ALL_ENTITIES,
-            synchronize: false,
-            charset: 'utf8mb4',
-            timezone: '+08:00'
-          }
-        : {
-            type: 'better-sqlite3',
-            database: CONFIG.dbPath,
-            entities: ALL_ENTITIES,
-            synchronize: true
-          }
-    ),
+    TypeOrmModule.forRoot({
+      type: 'postgres',
+      host: CONFIG.dbHost,
+      port: CONFIG.dbPort,
+      username: CONFIG.dbUser,
+      password: CONFIG.dbPassword,
+      database: CONFIG.dbName,
+      schema: CONFIG.dbSchema,
+      extra: { options: '-c search_path=' + CONFIG.dbSchema },
+      entities: ALL_ENTITIES,
+      synchronize: false
+    }),
     TypeOrmModule.forFeature(ALL_ENTITIES)
   ],
   controllers: [AuthController, TreeController, ShopController, PayController, AdminController],
@@ -67,7 +57,6 @@ export const ALL_ENTITIES = [
     { provide: APP_INTERCEPTOR, useClass: TransformInterceptor },
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
     LockService,
-    SeedService,
     AuthService,
     TreeService,
     ShopService,

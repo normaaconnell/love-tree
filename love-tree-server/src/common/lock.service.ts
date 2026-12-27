@@ -1,17 +1,36 @@
 import { Injectable } from '@nestjs/common';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { DataSource, EntityManager, EntityTarget } from 'typeorm';
+import { CoupleTreeEntity } from '../entities/couple-tree.entity';
+import { UserEntity } from '../entities/user.entity';
 
-/**
- * 进程内串行锁。
- * - 开发/单实例（SQLite 单写连接）下对所有树写操作串行化，避免双人并发点击造成成长值错乱、重复扣费、重复回调发奖。
- * - 生产多实例部署时：把 run() 替换为 Redis 分布式锁（key = lock:tree:{treeId}，SET NX PX + Lua 释放），接口语义不变。
- */
+interface Resources {
+  treeId?: number;
+  users?: string[];
+}
+
 @Injectable()
 export class LockService {
-  private tail: Promise<any> = Promise.resolve();
+  private readonly current = new AsyncLocalStorage<EntityManager>();
 
-  run<T>(_key: string, fn: () => Promise<T>): Promise<T> {
-    const next = this.tail.then(fn, fn);
-    this.tail = next.catch(() => undefined);
-    return next;
+  constructor(private readonly db: DataSource) {}
+
+  repo<T extends object>(entity: EntityTarget<T>) {
+    return (this.current.getStore() ?? this.db.manager).getRepository(entity);
+  }
+
+  run<T>({ treeId, users = [] }: Resources, fn: () => Promise<T>): Promise<T> {
+    const execute = (manager: EntityManager) => this.current.run(manager, async () => {
+      // 所有实例按相同顺序锁定用户与树。订单状态和道具都在取得树锁后读取。
+      const lock = { mode: 'pessimistic_write' } as const;
+      for (const id of [...new Set(users)].sort()) {
+        await manager.findOne(UserEntity, { where: { id }, lock });
+      }
+      if (treeId != null) {
+        await manager.findOne(CoupleTreeEntity, { where: { id: treeId }, lock });
+      }
+      return fn();
+    });
+    return this.db.transaction('READ COMMITTED', execute);
   }
 }

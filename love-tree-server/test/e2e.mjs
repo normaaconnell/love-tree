@@ -1,30 +1,38 @@
 // 后端全链路 e2e 测试：node test/e2e.mjs（需先 pnpm build）
-// 使用独立的测试库与端口，不污染开发数据
+// 每次创建独立的 PostgreSQL schema，禁止使用开发表。
+import { client, initialize } from '../scripts/database.mjs';
+import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { existsSync, rmSync } from 'node:fs';
 
 const PORT = 3199;
-const DB_PATH = './data/test-e2e.sqlite';
 const BASE = `http://127.0.0.1:${PORT}/api`;
-
-for (const suffix of ['', '-journal', '-wal', '-shm']) {
-  const f = DB_PATH + suffix;
-  if (existsSync(f)) rmSync(f, { force: true });
-}
-
-const child = spawn(process.execPath, ['dist/main.js'], {
-  env: { ...process.env, PORT: String(PORT), DB_PATH, NODE_ENV: 'test' },
-  stdio: ['ignore', 'pipe', 'pipe']
-});
+const schema = 'e2e_' + randomBytes(10).toString('hex');
+const db = client(schema);
+let child;
+let created = false;
 let serverLog = '';
-child.stdout.on('data', (d) => (serverLog += d));
-child.stderr.on('data', (d) => (serverLog += d));
+
+async function startServer() {
+  await db.connect();
+  await db.query('CREATE SCHEMA ' + schema);
+  created = true;
+  await initialize(db, { demo: true });
+  child = spawn(process.execPath, ['dist/main.js'], {
+    env: { ...process.env, PORT: String(PORT), DB_SCHEMA: schema, DEMO_LOGIN: 'true',
+      ADMIN_USER: 'admin', ADMIN_PASSWORD: 'admin123', NODE_ENV: 'test' },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  child.stdout.on('data', (d) => (serverLog += d));
+  child.stderr.on('data', (d) => (serverLog += d));
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function waitReady() {
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 150; i++) {
+    if (child.exitCode !== null) throw Error('服务启动失败');
     try {
+      if (!serverLog.includes('[love-tree]')) { await sleep(200); continue; }
       const r = await fetch(`${BASE}/auth/me`);
       if (r.status === 401) return;
     } catch {
@@ -73,9 +81,25 @@ async function fail(name, method, path, opts, expectedStatus) {
   return r;
 }
 
+async function one(query, params) {
+  return (await db.query(query, params)).rows[0];
+}
+
+// 强制最后一步写日志失败，验证此前的业务写入都能回滚。
+async function failLogWrite(type, request) {
+  await db.query(`CREATE OR REPLACE FUNCTION reject_log() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'rollback test'; END $$;
+    CREATE TRIGGER fail_log BEFORE INSERT ON tree_logs FOR EACH ROW
+    WHEN (NEW.type = '${type}') EXECUTE FUNCTION reject_log()`);
+  try { await request(); } finally {
+    await db.query('DROP TRIGGER fail_log ON tree_logs');
+  }
+}
+
 const section = (t) => console.log('\n■ ' + t);
 
 async function main() {
+  await startServer();
   await waitReady();
   console.log('测试服务已就绪，开始执行用例...');
 
@@ -157,7 +181,7 @@ async function main() {
 
   // =========================================================================
   section('树洞问答：盲答、偷看卡、双方解锁');
-  await fail('树洞未答完时不允许被暴雨事件覆盖', 'POST', '/tree/event/trigger', { token: A, body: { treeId: 1, eventType: 'rainstorm' } }, 409);
+  await fail('树洞未答完时不允许被暴雨事件覆盖', 'POST', '/tree/event/trigger', { token: adminToken, body: { treeId: 1, eventType: 'rainstorm' } }, 409);
   const ansA = await ok('A 回答树洞第 2 题（第一个作答 +60）', 'POST', '/tree/hole/answer', { token: A, body: { treeId: 1, questionId: 2, choiceIndex: 2 } });
   assert('gained=60，exp 370→430，Lv.3 开花；事件保持 treehole 等 B', ansA.expGained === 60 && ansA.exp === 430 && ansA.level === 3 && ansA.activeEvent === 'treehole' && ansA.bothAnswered === false, ansA);
   await fail('A 重复作答返回 409', 'POST', '/tree/hole/answer', { token: A, body: { treeId: 1, questionId: 2, choiceIndex: 0 } }, 409);
@@ -167,6 +191,13 @@ async function main() {
 
   const orderPeek = await ok('B 下单偷看答案卡', 'POST', '/shop/order', { token: B, body: { treeId: 1, itemId: 'peek', channel: 'wx_h5' } });
   assert('订单金额 300 分且返回 mock 支付参数', orderPeek.amountCents === 300 && orderPeek.payParams.mock === true, orderPeek);
+  await failLogWrite('shop', () => fail('发货失败返回错误', 'POST', '/pay/mock-notify',
+    { token: B, body: { orderNo: orderPeek.orderNo } }, 500));
+  {
+    const order = await one('SELECT status, paid_at FROM shop_orders WHERE order_no=$1', [orderPeek.orderNo]);
+    assert('发货失败后订单仍待支付', order.status === 0 && order.paid_at === null);
+    assert('发货失败后未残留库存', !(await one("SELECT 1 FROM user_items WHERE item_id='peek'")));
+  }
   const payPeek = await ok('B 模拟支付回调成功', 'POST', '/pay/mock-notify', { token: B, body: { orderNo: orderPeek.orderNo } });
   assert('偷看卡入库（inventory=true，不加成长值）', payPeek.effect.inventory === true && payPeek.effect.expGained === 0, payPeek);
   const payPeekAgain = await ok('重复支付回调幂等（alreadyPaid=true）', 'POST', '/pay/mock-notify', { token: B, body: { orderNo: orderPeek.orderNo } });
@@ -176,16 +207,32 @@ async function main() {
   assert('B 背包偷看卡 1 张；A 看不到 B 的库存', infoB1.stock.peek === 1 && infoA1.stock.peek === 0, { b: infoB1.stock, a: infoA1.stock });
   const peekRes = await ok('B 使用偷看卡查看 A 的选项', 'POST', '/tree/hole/peek', { token: B, body: { treeId: 1, questionId: 2 } });
   assert('B 提前看到 A 选择 2，卡已消耗', peekRes.partnerChoiceIndex === 2 && peekRes.waiting === false && peekRes.peekCardsLeft === 0, peekRes);
+  await db.query("UPDATE user_items SET quantity=1 WHERE item_id='peek' AND user_id='user_B'");
+  await fail('同题重复偷看拒绝扣卡', 'POST', '/tree/hole/peek', { token: B, body: { treeId: 1, questionId: 2 } }, 409);
+  assert('重复偷看库存不变', (await one("SELECT quantity FROM user_items WHERE item_id='peek'")).quantity === 1);
+  await ok('一方作答后后台修改题目与选项', 'PUT', '/admin/questions/2', { token: adminToken,
+    body: { stage: 1, question: '编辑后的题目？', options: ['甲', '乙'] } });
+  const stillOpen = await ok('检查答题中的题目', 'GET', '/tree/info?treeId=1', { token: B });
+  assert('进行中保持原选项', stillOpen.question.options[2] === infoA0.question.options[2]);
   const ansB = await ok('B 随后作答（第二个作答不再加成长值）', 'POST', '/tree/hole/answer', { token: B, body: { treeId: 1, questionId: 2, choiceIndex: 0 } });
   assert('bothAnswered=true，activeEvent=none，exp 保持 430', ansB.bothAnswered === true && ansB.activeEvent === 'none' && ansB.expGained === 0 && ansB.exp === 430 && ansB.partnerChoiceIndex === 2, ansB);
   const infoA2 = await ok('A 刷新详情', 'GET', '/tree/info?treeId=1', { token: A });
+  assert('回顾保留答题时的题目和选项', infoA2.lastQuestion.question === infoA0.question.question &&
+    infoA2.lastQuestion.options[2] === infoA0.question.options[2]);
+  assert('先答者能回顾双方选择', infoA2.lastQuestion?.myChoiceIndex === 2 && infoA2.lastQuestion?.partnerChoiceIndex === 0);
+  const resultB = await ok('后答者刷新树洞结果', 'GET', '/tree/info?treeId=1', { token: B });
+  assert('后答者看到正确的双方选择', resultB.lastQuestion?.myChoiceIndex === 0 && resultB.lastQuestion?.partnerChoiceIndex === 2);
   assert('双方答完后事件关闭，题目清空', infoA2.activeEvent.type === 'none' && infoA2.question === null, { ev: infoA2.activeEvent, q: infoA2.question });
 
   // =========================================================================
   section('突发事件：暴雨 / 化解 / 防雨棚');
-  const rain1 = await ok('触发暴雨事件', 'POST', '/tree/event/trigger', { token: A, body: { treeId: 1, eventType: 'rainstorm' } });
+  await fail('普通用户不能自行触发奖励事件', 'POST', '/tree/event/trigger',
+    { token: A, body: { treeId: 1, eventType: 'caterpillar' } }, 403);
+  await fail('普通用户不能走后台触发事件', 'POST', '/admin/trees/1/trigger-event',
+    { token: A, body: { eventType: 'caterpillar' } }, 403);
+  const rain1 = await ok('触发暴雨事件', 'POST', '/tree/event/trigger', { token: adminToken, body: { treeId: 1, eventType: 'rainstorm' } });
   assert('activeEvent=rainstorm 且无防雨棚自动抵御', rain1.autoResolved === false && rain1.activeEvent === 'rainstorm', rain1);
-  await fail('已有事件时再触发返回 409', 'POST', '/tree/event/trigger', { token: A, body: { treeId: 1, eventType: 'caterpillar' } }, 409);
+  await fail('已有事件时再触发返回 409', 'POST', '/tree/event/trigger', { token: adminToken, body: { treeId: 1, eventType: 'caterpillar' } }, 409);
   await fail('化解类型不匹配返回 409', 'POST', '/tree/event/resolve', { token: B, body: { treeId: 1, eventType: 'caterpillar' } }, 409);
   const res1 = await ok('B 化解暴雨 +60', 'POST', '/tree/event/resolve', { token: B, body: { treeId: 1, eventType: 'rainstorm' } });
   assert('exp 430→490，activeEvent=none', res1.exp === 490 && res1.gained === 60 && res1.activeEvent === 'none', res1);
@@ -194,8 +241,16 @@ async function main() {
   section('商城：营养液限购、特效、防雨棚、回溯露、话题锦囊、定制树牌');
   const oNut1 = await ok('A 下单营养液（600 分）', 'POST', '/shop/order', { token: A, body: { treeId: 1, itemId: 'nutrient', channel: 'wx_h5' } });
   assert('价格取自服务端 600 分', oNut1.amountCents === 600, oNut1);
+  await db.query("UPDATE shop_orders SET created_at=now()-interval '2 days' WHERE order_no=$1", [oNut1.orderNo]);
+  await ok('下单后后台修改商品', 'PUT', '/admin/items/nutrient', { token: adminToken,
+    body: { name: '调整后的营养液', expBonus: 1, category: 'inventory', priceCents: 999 } });
   const pNut1 = await ok('营养液支付回调', 'POST', '/pay/mock-notify', { token: A, body: { orderNo: oNut1.orderNo } });
   assert('成长值 +150 → 640', pNut1.effect.expGained === 150 && pNut1.effect.exp === 640, pNut1.effect);
+  assert('订单按原始分类发货', pNut1.effect.inventory === false);
+  const orderData = await one('SELECT item_snapshot, amount_cents FROM shop_orders WHERE order_no=$1', [oNut1.orderNo]);
+  assert('订单保留原商品名称及价格', orderData.item_snapshot.name === '超级营养液' && orderData.amount_cents === 600);
+  await ok('恢复商品配置', 'PUT', '/admin/items/nutrient', { token: adminToken,
+    body: { name: '超级营养液', expBonus: 150, category: 'growth', priceCents: 600 } });
   const pNut1Again = await ok('营养液订单重复回调幂等', 'POST', '/pay/mock-notify', { token: A, body: { orderNo: oNut1.orderNo } });
   assert('幂等不重复加成长值', pNut1Again.alreadyPaid === true, pNut1Again);
   await fail('他人回调 A 的订单返回 403', 'POST', '/pay/mock-notify', { token: B, body: { orderNo: oNut1.orderNo } }, 403);
@@ -217,7 +272,7 @@ async function main() {
 
   const oUmb = await ok('A 下单防雨棚', 'POST', '/shop/order', { token: A, body: { treeId: 1, itemId: 'umbrella' } });
   await ok('防雨棚支付回调', 'POST', '/pay/mock-notify', { token: A, body: { orderNo: oUmb.orderNo } });
-  const rain2 = await ok('再次触发暴雨：防雨棚自动抵御', 'POST', '/tree/event/trigger', { token: A, body: { treeId: 1, eventType: 'rainstorm' } });
+  const rain2 = await ok('再次触发暴雨：防雨棚自动抵御', 'POST', '/tree/event/trigger', { token: adminToken, body: { treeId: 1, eventType: 'rainstorm' } });
   assert('autoResolved=true 且不进入待处理事件', rain2.autoResolved === true && rain2.activeEvent === 'none', rain2);
   const infoA3 = await ok('A 刷新详情确认雨棚已消耗', 'GET', '/tree/info?treeId=1', { token: A });
   assert('树共享防雨棚库存归 0', infoA3.stock.umbrella === 0, infoA3.stock);
@@ -235,12 +290,17 @@ async function main() {
   // 话题锦囊：触发树洞新题 → 换题 → 作答
   const oTopic = await ok('A 下单话题锦囊', 'POST', '/shop/order', { token: A, body: { treeId: 1, itemId: 'topic' } });
   await ok('话题锦囊支付回调', 'POST', '/pay/mock-notify', { token: A, body: { orderNo: oTopic.orderNo } });
-  const newHole = await ok('触发新的树洞问答', 'POST', '/tree/event/trigger', { token: A, body: { treeId: 1, eventType: 'treehole' } });
+  const newHole = await ok('触发新的树洞问答', 'POST', '/tree/event/trigger', { token: adminToken, body: { treeId: 1, eventType: 'treehole' } });
   assert('新树洞题为未答过的第 1 题', newHole.activeEvent === 'treehole' && newHole.questionId === 1, newHole);
-  const skip = await ok('A 使用话题锦囊换题', 'POST', '/tree/hole/skip', { token: A, body: { treeId: 1 } });
+  const skip = await ok('A 使用话题锦囊换题', 'POST', '/tree/hole/skip', { token: A, body: { treeId: 1, questionId: 1 } });
   assert('换到第 3 题且锦囊归 0', skip.questionId === 3 && skip.topicLeft === 0, skip);
+  await db.query("UPDATE user_items SET quantity=1 WHERE user_id='user_A' AND item_id='topic'");
+  await fail('旧题请求不能再次消耗锦囊', 'POST', '/tree/hole/skip', { token: A, body: { treeId: 1, questionId: 1 } }, 409);
   const ansA2 = await ok('A 回答第 3 题（+60）', 'POST', '/tree/hole/answer', { token: A, body: { treeId: 1, questionId: 3, choiceIndex: 1 } });
   assert('exp 920→980，等待 B 作答', ansA2.exp === 980 && ansA2.expGained === 60 && ansA2.activeEvent === 'treehole', ansA2);
+  await fail('先答者不能换题', 'POST', '/tree/hole/skip', { token: A, body: { treeId: 1, questionId: 3 } }, 409);
+  await fail('另一方不能覆盖已答的问题', 'POST', '/tree/hole/skip', { token: B, body: { treeId: 1, questionId: 3 } }, 409);
+  assert('已作答后换题失败不扣锦囊', (await one("SELECT quantity FROM user_items WHERE user_id='user_A' AND item_id='topic'")).quantity === 1);
   const ansB2 = await ok('B 也回答第 3 题', 'POST', '/tree/hole/answer', { token: B, body: { treeId: 1, questionId: 3, choiceIndex: 0 } });
   assert('B 看到 A 选择 1，双方答完事件关闭', ansB2.partnerChoiceIndex === 1 && ansB2.bothAnswered === true && ansB2.activeEvent === 'none', ansB2);
 
@@ -260,6 +320,10 @@ async function main() {
   assert('尚无补发订单', giftOrders0.total === 0, giftOrders0.total);
   await fail('补发未指定道具与成长值返回 400', 'POST', '/admin/orders/compensate', { token: adminToken, body: { treeId: 1 } }, 400);
   await fail('补发给非合种人返回 400', 'POST', '/admin/orders/compensate', { token: adminToken, body: { treeId: 1, buyerId: 'user_C', itemId: 'peek' } }, 400);
+  const compensation = { treeId: 1, buyerId: 'user_B', itemId: 'fireworks', exp: 10 };
+  await failLogWrite('shop', () => fail('组合补发最后一步失败时全部回滚', 'POST', '/admin/orders/compensate',
+    { token: adminToken, body: compensation }, 500));
+  assert('失败补发没有残留订单', !(await one("SELECT 1 FROM shop_orders WHERE pay_channel='admin_gift'")));
   const comp = await ok('补发 B 烟花雨 + 10 成长值', 'POST', '/admin/orders/compensate', { token: adminToken, body: { treeId: 1, buyerId: 'user_B', itemId: 'fireworks', exp: 10, reason: '客诉测试补发' } });
   assert('补发订单号 ADM 前缀，烟花雨 +50 后 exp 980→1030，再 +10 → 1040', comp.gift.orderNo.startsWith('ADM') && comp.gift.expGained === 50 && comp.exp.exp === 1040, comp);
   const giftOrders1 = await ok('补发后出现 admin_gift 订单', 'GET', '/admin/orders?channel=admin_gift', { token: adminToken });
@@ -283,6 +347,7 @@ async function main() {
   section('第二棵树：C 与 A 的互动、移栽与回忆温室');
   const infoC0 = await ok('C 查看树 #2 详情', 'GET', `/tree/info?treeId=${tree2}`, { token: C });
   assert('新树 exp=0 / Lv.1 / 双方均未操作', infoC0.tree.exp === 0 && infoC0.stage.level === 1 && infoC0.daily.waterLeft === 1, infoC0.tree);
+  await failLogWrite('action', () => fail('浇水写入中断', 'POST', '/tree/action', { token: C, body: { treeId: tree2, type: 'water' } }, 500));
   const cWater = await ok('C 首次浇水 +30（不暴击）', 'POST', '/tree/action', { token: C, body: { treeId: tree2, type: 'water' } });
   assert('exp 0→30，isCrit=false', cWater.exp === 30 && cWater.isCrit === false, cWater);
   await fail('C 今日重复浇水返回 400', 'POST', '/tree/action', { token: C, body: { treeId: tree2, type: 'water' } }, 400);
@@ -292,11 +357,18 @@ async function main() {
   assert('exp 100→160', cResolve.exp === 160 && cResolve.gained === 60, cResolve);
 
   // 树 #2 触发树洞：未答过 → 题 1
-  const hole2 = await ok('树 #2 触发树洞问答', 'POST', '/tree/event/trigger', { token: C, body: { treeId: tree2, eventType: 'treehole' } });
+  const hole2 = await ok('树 #2 触发树洞问答', 'POST', '/tree/event/trigger', { token: adminToken, body: { treeId: tree2, eventType: 'treehole' } });
   assert('题目为未答过的第 1 题', hole2.questionId === 1, hole2);
 
+  const answers = await Promise.all([A, C].map((token, choiceIndex) => api('POST', '/tree/hole/answer',
+    { token, body: { treeId: tree2, questionId: hole2.questionId, choiceIndex } })));
+  assert('同时答题只奖励一次', answers.every(r => r.json.code === 0) &&
+    answers.reduce((sum, r) => sum + r.json.data.expGained, 0) === 60);
+  const pending = await ok('移栽前下单', 'POST', '/shop/order', { token: C, body: { treeId: tree2, itemId: 'nutrient' } });
   const tr = await ok('C 和平解绑：移栽树 #2 到回忆温室', 'POST', '/tree/transplant', { token: C, body: { treeId: tree2 } });
   assert('status 置为 3', tr.status === 3, tr);
+  await fail('移栽后待支付订单已取消', 'POST', '/pay/mock-notify', { token: C, body: { orderNo: pending.orderNo } }, 409);
+  await fail('移栽后禁止补发', 'POST', '/admin/orders/compensate', { token: adminToken, body: { treeId: tree2, exp: 10 } }, 409);
   await fail('已移栽的树无法操作', 'POST', '/tree/action', { token: C, body: { treeId: tree2, type: 'fertilize' } }, 400);
   await fail('已移栽的树无法再次移栽', 'POST', '/tree/transplant', { token: A, body: { treeId: tree2 } }, 409);
   const ghC = await ok('C 查看回忆温室', 'GET', '/tree/greenhouse', { token: C });
@@ -306,6 +378,11 @@ async function main() {
   const listC2 = await ok('C 的活跃树列表已空', 'GET', '/tree/list', { token: C });
   assert('active 为空，温室数量 1', listC2.active.length === 0 && listC2.greenhouseCount === 1, listC2);
 
+  const concurrent = await ok('创建并发回调测试订单', 'POST', '/shop/order', { token: A, body: { treeId: 1, itemId: 'peek' } });
+  const callbacks = await Promise.all([1, 2].map(() => api('POST', '/pay/mock-notify', { token: A, body: { orderNo: concurrent.orderNo } })));
+  assert('并发回调只发货一次', callbacks.every(r => r.json.code === 0) &&
+    callbacks.filter(r => r.json.data.alreadyPaid).length === 1 &&
+    (await one("SELECT quantity FROM user_items WHERE user_id='user_A' AND item_id='peek'")).quantity === 1);
   const logs1 = await ok('获取树 #1 最近日志', 'GET', '/tree/logs?treeId=1&limit=100', { token: A });
   assert('日志数量大于 15 条', Array.isArray(logs1) && logs1.length > 15, Array.isArray(logs1) ? logs1.length : logs1);
   const logsDenied = await api('GET', '/tree/logs?treeId=1', { token: C });
@@ -325,7 +402,12 @@ main()
     failed++;
   })
   .finally(async () => {
-    child.kill();
-    await sleep(200);
+    if (child && child.exitCode === null) {
+      const exited = new Promise(resolve => child.once('exit', resolve));
+      child.kill();
+      await exited;
+    }
+    if (created) await db.query('DROP SCHEMA ' + schema + ' CASCADE');
+    await db.end();
     process.exit(failed > 0 ? 1 : 0);
   });

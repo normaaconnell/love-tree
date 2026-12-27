@@ -3,16 +3,12 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
-import { existsSync, mkdirSync } from 'fs';
-import { dirname, join, resolve } from 'path';
+import { existsSync } from 'fs';
+import { join, resolve } from 'path';
 import { AppModule } from './app.module';
 import { CONFIG } from './config';
 
 async function bootstrap() {
-  if (CONFIG.dbType === 'sqlite') {
-    mkdirSync(dirname(resolve(CONFIG.dbPath)), { recursive: true });
-  }
-
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   app.enableCors({ origin: true, credentials: true });
   app.setGlobalPrefix('api');
@@ -31,7 +27,7 @@ async function bootstrap() {
   }
 
   await app.listen(CONFIG.port);
-  console.log(`[love-tree] 服务已启动: http://localhost:${CONFIG.port}  (db=${CONFIG.dbType})`);
+  console.log(`[love-tree] 服务已启动: http://localhost:${CONFIG.port}  (db=postgres)`);
   if (existsSync(join(h5Dir, 'index.html'))) {
     console.log(`[love-tree] H5 网页版: http://localhost:${CONFIG.port}/h5/`);
   }

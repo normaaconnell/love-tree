@@ -40,6 +40,10 @@ export function request<T = any>(options: RequestOptions): Promise<T> {
         ...(needAuth && token ? { Authorization: `Bearer ${token}` } : {})
       },
       success: (res: any) => {
+        if (needAuth && token !== uni.getStorageSync(TOKEN_KEY)) {
+          reject(new Error('登录状态已变更'));
+          return;
+        }
         const body = res.data || {};
         if (res.statusCode >= 200 && res.statusCode < 300 && body.code === 0) {
           resolve(body.data as T);
