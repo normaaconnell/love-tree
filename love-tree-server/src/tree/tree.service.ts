@@ -487,6 +487,8 @@ export class TreeService {
       dailyCap: RULES.pointsDailyCap,
       ratePerMinute: RULES.pointsPerMinute,
       offlineRate: RULES.pointsOfflineRate,
+      dailyBonus: RULES.pointsDailyBonus,
+      bonusClaimedToday: !!user && user.pointsBonusDate === today,
       costs: { water: RULES.pointsWaterCost, fertilize: RULES.pointsFertilizeCost }
     };
   }
@@ -562,8 +564,14 @@ export class TreeService {
         user.pointsToday = Math.min(cap, prevToday + gainedToday);
       }
       if (user.pointsToday >= cap) capped = true;
+      // 每日首次进入游戏（当日首次心跳）额外奖励，独立于每日 40 积分上限
+      let bonusGranted = 0;
+      if (user.pointsBonusDate !== today) {
+        bonusGranted = RULES.pointsDailyBonus;
+        user.pointsBonusDate = today;
+      }
       user.pointsProgress = progress;
-      user.points = (user.points || 0) + gained;
+      user.points = (user.points || 0) + gained + bonusGranted;
       user.pointsHeartbeatAt = new Date(now);
       await this.users.save(user);
 
@@ -571,6 +579,7 @@ export class TreeService {
       return {
         ...this.pointsView(user, today),
         gained,
+        bonusGranted,
         offline,
         capped,
         nextHeartbeatMs: RULES.pointsHeartbeatIntervalMs,

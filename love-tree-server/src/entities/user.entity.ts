@@ -25,6 +25,10 @@ export class UserEntity {
   @Column({ name: 'points_date', type: 'date', nullable: true })
   pointsDate: string | null;
 
+  /** 每日首次进入游戏奖励的领取日期（YYYY-MM-DD，不等于今天则下次心跳补发） */
+  @Column({ name: 'points_bonus_date', type: 'date', nullable: true })
+  pointsBonusDate: string | null;
+
   /** 上一次在线心跳时间（用于计算两次心跳之间的在线时长） */
   @Column({ name: 'points_heartbeat_at', type: 'timestamptz', nullable: true })
   pointsHeartbeatAt: Date | null;

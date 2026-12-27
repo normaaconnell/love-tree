@@ -73,6 +73,10 @@ export interface PointsInfo {
   ratePerMinute: number;
   /** 离线速率（每分钟积分，为在线的 0.1 倍） */
   offlineRate: number;
+  /** 每天首次进入游戏的奖励积分（不占每日上限） */
+  dailyBonus: number;
+  /** 今日是否已领取首次进入奖励 */
+  bonusClaimedToday: boolean;
   costs: { water: number; fertilize: number };
   /** 距离下一积分还需在线的秒数（心跳返回） */
   nextPointInSeconds?: number;
@@ -80,6 +84,8 @@ export interface PointsInfo {
 
 export interface PointsHeartbeatResult extends PointsInfo {
   gained: number;
+  /** 本次发放的每日首登奖励积分（0 = 今日已领过） */
+  bonusGranted: number;
   /** 本次是否按离线速率结算（间隔超过在线窗口） */
   offline: boolean;
   capped: boolean;

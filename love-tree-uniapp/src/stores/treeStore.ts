@@ -219,7 +219,7 @@ function resetTreeSession() {
 export function logout() {
   resetTreeSession();
   stopHeartbeat();
-  pendingPointsTip = '';
+  pendingPointsTips = [];
   treeState.token = '';
   treeState.user = null;
   uni.removeStorageSync(TOKEN_KEY);
@@ -288,7 +288,7 @@ const HEARTBEAT_MS = 30 * 1000;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let heartbeatBusy = false;
 /** 树数据尚未加载时先暂存积分到账提示，进入主场景后补播 */
-let pendingPointsTip = '';
+let pendingPointsTips: { text: string; isCrit?: boolean }[] = [];
 
 function applyPoints(res: {
   balance: number;
@@ -296,6 +296,8 @@ function applyPoints(res: {
   dailyCap: number;
   ratePerMinute: number;
   offlineRate?: number;
+  dailyBonus?: number;
+  bonusClaimedToday?: boolean;
   costs: { water: number; fertilize: number };
   nextPointInSeconds?: number;
 }) {
@@ -306,6 +308,8 @@ function applyPoints(res: {
   p.dailyCap = res.dailyCap;
   p.ratePerMinute = res.ratePerMinute;
   if (res.offlineRate !== undefined) p.offlineRate = res.offlineRate;
+  if (res.dailyBonus !== undefined) p.dailyBonus = res.dailyBonus;
+  if (res.bonusClaimedToday !== undefined) p.bonusClaimedToday = res.bonusClaimedToday;
   p.costs = res.costs;
   if (res.nextPointInSeconds !== undefined) p.nextPointInSeconds = res.nextPointInSeconds;
 }
@@ -320,10 +324,16 @@ export async function heartbeatPoints() {
   try {
     const res = await api.pointsHeartbeat();
     applyPoints(res);
+    const tips: { text: string; isCrit?: boolean }[] = [];
     if (res.gained > 0) {
-      const tip = res.offline ? `离线积分 +${res.gained}` : `在线积分 +${res.gained}`;
-      if (treeState.info) pushFloatTip(tip);
-      else pendingPointsTip = tip;
+      tips.push({ text: res.offline ? `离线积分 +${res.gained}` : `在线积分 +${res.gained}` });
+    }
+    if (res.bonusGranted > 0) {
+      tips.push({ text: `每日首登奖励 +${res.bonusGranted} 积分`, isCrit: true });
+    }
+    for (const t of tips) {
+      if (treeState.info) pushFloatTip(t.text, !!t.isCrit);
+      else pendingPointsTips.push(t);
     }
   } catch {
     /* 心跳失败不打扰用户，下一轮重试 */
@@ -377,9 +387,9 @@ export async function loadInfo(treeId?: number, opts: { trackEffects?: boolean; 
   treeState.treeId = info.tree.id;
   treeState.info = info;
   uni.setStorageSync(TREE_KEY, info.tree.id);
-  if (pendingPointsTip) {
-    pushFloatTip(pendingPointsTip);
-    pendingPointsTip = '';
+  if (pendingPointsTips.length) {
+    for (const t of pendingPointsTips) pushFloatTip(t.text, !!t.isCrit);
+    pendingPointsTips = [];
   }
   handleEffects(info, !!opts.trackEffects);
   return info;

@@ -491,51 +491,58 @@ async function main() {
   const P = pLogin.token;
 
   const pPoints0 = await ok('P 查询积分', 'GET', '/tree/points', { token: P });
-  assert('初始积分 0，今日已得 0，日上限 40，在线 1/分、离线 0.1/分，浇水 10 / 施肥 6', pPoints0.balance === 0 && pPoints0.todayEarned === 0 && pPoints0.dailyCap === 40 && pPoints0.ratePerMinute === 1 && pPoints0.offlineRate === 0.1 && pPoints0.costs.water === 10 && pPoints0.costs.fertilize === 6, pPoints0);
+  assert('初始积分 0，今日已得 0，日上限 40，在线 1/分、离线 0.1/分，每日首登奖励 10（未领），浇水 10 / 施肥 6', pPoints0.balance === 0 && pPoints0.todayEarned === 0 && pPoints0.dailyCap === 40 && pPoints0.ratePerMinute === 1 && pPoints0.offlineRate === 0.1 && pPoints0.dailyBonus === 10 && pPoints0.bonusClaimedToday === false && pPoints0.costs.water === 10 && pPoints0.costs.fertilize === 6, pPoints0);
 
-  const hb0 = await ok('首次心跳：只建立基线，不计分', 'POST', '/tree/points/heartbeat', { token: P });
-  assert('首次心跳 gained=0，积分仍为 0', hb0.gained === 0 && hb0.balance === 0 && hb0.todayEarned === 0, hb0);
+  const hb0 = await ok('首次心跳：建立基线 + 发放每日首登奖励', 'POST', '/tree/points/heartbeat', { token: P });
+  assert('首次进入：在线积分 gained=0，首登奖励 bonusGranted=10，余额 10，今日在线已得仍为 0，已领标记置真', hb0.gained === 0 && hb0.bonusGranted === 10 && hb0.balance === 10 && hb0.todayEarned === 0 && hb0.bonusClaimedToday === true, hb0);
 
   await db.query("UPDATE users SET points_heartbeat_at = now() - interval '30 seconds' WHERE id = 'user_P'");
   const hb1 = await ok('在线 30 秒后心跳', 'POST', '/tree/points/heartbeat', { token: P });
-  assert('在线不足 1 分钟不计分，进度 300/600，距下 1 分还需在线 30 秒', hb1.gained === 0 && hb1.balance === 0 && hb1.offline === false && hb1.nextPointInSeconds === 30, hb1);
+  assert('在线不足 1 分钟不计分，进度 300/600，距下 1 分还需在线 30 秒；当日首登奖励不重复发', hb1.gained === 0 && hb1.bonusGranted === 0 && hb1.balance === 10 && hb1.offline === false && hb1.nextPointInSeconds === 30, hb1);
 
   await db.query("UPDATE users SET points_heartbeat_at = now() - interval '35 seconds' WHERE id = 'user_P'");
   const hb2 = await ok('再在线 35 秒心跳（累计 65 秒）', 'POST', '/tree/points/heartbeat', { token: P });
-  assert('在线累计满 60 秒 → +1 积分，结余 50 单位（还需在线 55 秒）', hb2.gained === 1 && hb2.balance === 1 && hb2.todayEarned === 1 && hb2.offline === false && hb2.nextPointInSeconds === 55, hb2);
+  assert('在线累计满 60 秒 → +1 积分，余额 11，在线今日已得 1，结余 50 单位（还需在线 55 秒）', hb2.gained === 1 && hb2.bonusGranted === 0 && hb2.balance === 11 && hb2.todayEarned === 1 && hb2.offline === false && hb2.nextPointInSeconds === 55, hb2);
 
   const hbBurst = await ok('紧接着立刻再发心跳（刷接口）', 'POST', '/tree/points/heartbeat', { token: P });
-  assert('间隔不足 5 秒不计分', hbBurst.gained === 0 && hbBurst.balance === 1, hbBurst);
+  assert('间隔不足 5 秒不计分，首登奖励也不重复发', hbBurst.gained === 0 && hbBurst.bonusGranted === 0 && hbBurst.balance === 11, hbBurst);
 
   // 离线收益：速度是线上的 0.1 倍（离线 10 分钟 = 1 积分，在线 1 分钟即 = 1 积分）
   await db.query("UPDATE users SET points_heartbeat_at = now() - interval '10 minutes' WHERE id = 'user_P'");
   const hbOffline = await ok('离线 10 分钟后回来心跳', 'POST', '/tree/points/heartbeat', { token: P });
-  assert('按离线速率结算（offline=true）：10 分钟 +1 积分，余额 2', hbOffline.gained === 1 && hbOffline.offline === true && hbOffline.balance === 2 && hbOffline.todayEarned === 2 && hbOffline.nextPointInSeconds === 55, hbOffline);
+  assert('按离线速率结算（offline=true）：10 分钟 +1 积分，余额 12', hbOffline.gained === 1 && hbOffline.offline === true && hbOffline.balance === 12 && hbOffline.todayEarned === 2 && hbOffline.nextPointInSeconds === 55, hbOffline);
 
   await db.query("UPDATE users SET points_progress = 0, points_heartbeat_at = now() - interval '5 minutes' WHERE id = 'user_P'");
   const hbOffHalf = await ok('离线 5 分钟（进度归零后）', 'POST', '/tree/points/heartbeat', { token: P });
-  assert('离线 5 分钟 = 300 单位不足 1 分：gained=0，已知在线 30 秒可得下 1 分', hbOffHalf.gained === 0 && hbOffHalf.offline === true && hbOffHalf.balance === 2 && hbOffHalf.nextPointInSeconds === 30, hbOffHalf);
+  assert('离线 5 分钟 = 300 单位不足 1 分：gained=0，已知在线 30 秒可得下 1 分', hbOffHalf.gained === 0 && hbOffHalf.offline === true && hbOffHalf.balance === 12 && hbOffHalf.nextPointInSeconds === 30, hbOffHalf);
   await db.query("UPDATE users SET points_heartbeat_at = now() - interval '5 minutes' WHERE id = 'user_P'");
   const hbOffFull = await ok('再离线 5 分钟（累计 10 分钟）', 'POST', '/tree/points/heartbeat', { token: P });
-  assert('离线 10 分钟才满 1 积分（在线 1 分钟即满）→ 0.1 倍', hbOffFull.gained === 1 && hbOffFull.offline === true && hbOffFull.balance === 3 && hbOffFull.todayEarned === 3, hbOffFull);
+  assert('离线 10 分钟才满 1 积分（在线 1 分钟即满）→ 0.1 倍，余额 13', hbOffFull.gained === 1 && hbOffFull.offline === true && hbOffFull.balance === 13 && hbOffFull.todayEarned === 3, hbOffFull);
 
   // 离线也受每日 40 积分上限约束：今日已得 39 分时，离线 20 分钟（原始 2 分）只补 1 分
   await db.query("UPDATE users SET points_today = 39, points_progress = 0, points_heartbeat_at = now() - interval '20 minutes' WHERE id = 'user_P'");
   const hbCap1 = await ok('今日已得 39 分，离线 20 分钟（原始 2 分）', 'POST', '/tree/points/heartbeat', { token: P });
-  assert('只补到日上限 40 分：+1 → 今日 40，余额 4，capped=true', hbCap1.gained === 1 && hbCap1.todayEarned === 40 && hbCap1.balance === 4 && hbCap1.capped === true, hbCap1);
+  assert('只补到日上限 40 分：+1 → 今日 40，余额 14，capped=true', hbCap1.gained === 1 && hbCap1.todayEarned === 40 && hbCap1.balance === 14 && hbCap1.capped === true, hbCap1);
 
   await db.query("UPDATE users SET points_heartbeat_at = now() - interval '10 minutes' WHERE id = 'user_P'");
   const hbCap2 = await ok('达上限后继续离线再心跳', 'POST', '/tree/points/heartbeat', { token: P });
-  assert('已达日上限不再累计：gained=0, capped=true，余额 4', hbCap2.gained === 0 && hbCap2.balance === 4 && hbCap2.todayEarned === 40 && hbCap2.capped === true, hbCap2);
+  assert('已达日上限不再累计：gained=0, capped=true，余额 14', hbCap2.gained === 0 && hbCap2.balance === 14 && hbCap2.todayEarned === 40 && hbCap2.capped === true, hbCap2);
+
+  // 每日首登奖励独立于每日 40 积分上限：跨天后即使今日在线/离线已满，仍会额外发放
+  const prevDay = (() => { const d = new Date(); d.setDate(d.getDate() - 1); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; })();
+  await db.query("UPDATE users SET points_bonus_date = $1, points_heartbeat_at = now() - interval '30 seconds' WHERE id = 'user_P'", [prevDay]);
+  const hbBonusAgain = await ok('把首登领取日期改为昨天后再心跳（模拟新的一天首次进入）', 'POST', '/tree/points/heartbeat', { token: P });
+  assert('每日首登奖励重新发放 +10（不占每日上限）：今日在线已得仍 40，余额 14→24', hbBonusAgain.bonusGranted === 10 && hbBonusAgain.todayEarned === 40 && hbBonusAgain.balance === 24 && hbBonusAgain.capped === true && hbBonusAgain.bonusClaimedToday === true, hbBonusAgain);
 
   const pTree = await ok('P 创建个人小树', 'POST', '/tree/create', { token: P, body: { treeName: '积分小树' } });
   const pTreeId = pTree.treeId;
   const pHbInfo = await ok('P 查看树详情带上积分信息', 'GET', `/tree/info?treeId=${pTreeId}`, { token: P });
-  assert('info.points：余额 4，今日 40/40，在线 1 / 离线 0.1，浇水 10 / 施肥 6', pHbInfo.points.balance === 4 && pHbInfo.points.todayEarned === 40 && pHbInfo.points.todayEarned === pHbInfo.points.dailyCap && pHbInfo.points.ratePerMinute === 1 && pHbInfo.points.offlineRate === 0.1 && pHbInfo.points.costs.water === 10 && pHbInfo.points.costs.fertilize === 6, pHbInfo.points);
+  assert('info.points：余额 24，今日 40/40，首登奖励 10 已领，在线 1 / 离线 0.1，浇水 10 / 施肥 6', pHbInfo.points.balance === 24 && pHbInfo.points.todayEarned === 40 && pHbInfo.points.todayEarned === pHbInfo.points.dailyCap && pHbInfo.points.dailyBonus === 10 && pHbInfo.points.bonusClaimedToday === true && pHbInfo.points.ratePerMinute === 1 && pHbInfo.points.offlineRate === 0.1 && pHbInfo.points.costs.water === 10 && pHbInfo.points.costs.fertilize === 6, pHbInfo.points);
 
   const pFreeWater = await ok('P 用免费次数浇水 +30', 'POST', '/tree/action', { token: P, body: { treeId: pTreeId, type: 'water' } });
-  assert('免费浇水 paid=false，积分不变（4）', pFreeWater.exp === 30 && pFreeWater.paid === false && pFreeWater.pointsCost === 0 && pFreeWater.points.balance === 4 && pFreeWater.daily.waterLeft === 0, pFreeWater);
+  assert('免费浇水 paid=false，积分不变（24）', pFreeWater.exp === 30 && pFreeWater.paid === false && pFreeWater.pointsCost === 0 && pFreeWater.points.balance === 24 && pFreeWater.daily.waterLeft === 0, pFreeWater);
 
+  await db.query("UPDATE users SET points = 4 WHERE id = 'user_P'");
   const pPoor = await api('POST', '/tree/action', { token: P, body: { treeId: pTreeId, type: 'water' } });
   assert('积分不足 10：额外浇水返回 400，提示所需与当前积分', pPoor.status === 400 && pPoor.json.code === 400 && /积分不足/.test(pPoor.json.message) && /浇水需 10 积分/.test(pPoor.json.message) && /当前 4 积分/.test(pPoor.json.message), pPoor.json);
 

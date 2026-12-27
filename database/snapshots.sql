@@ -10,6 +10,8 @@ ALTER TABLE couple_trees ADD COLUMN IF NOT EXISTS question_snapshot jsonb;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS points INT NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS points_today INT NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS points_date DATE;
+-- 每日首次进入游戏奖励的领取日期（不等于今天则下次心跳补发 pointsDailyBonus）
+ALTER TABLE users ADD COLUMN IF NOT EXISTS points_bonus_date DATE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS points_heartbeat_at TIMESTAMPTZ;
 -- 积分进度单位（1 积分 = 600 单位：在线 100ms +1 单位，离线 1s +1 单位）
 ALTER TABLE users ADD COLUMN IF NOT EXISTS points_progress INT NOT NULL DEFAULT 0;

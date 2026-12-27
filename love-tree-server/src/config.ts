@@ -51,6 +51,8 @@ export const RULES = {
   pointsPerMinute: 1,
   pointsOfflineRate: 0.1,
   pointsDailyCap: 40,
+  /** 每天首次进入游戏（当日首次心跳）额外奖励的积分，不占每日 40 积分上限 */
+  pointsDailyBonus: 10,
   /** 积分进度单位：1 积分 = 600 单位；在线每 100ms +1 单位（60 秒/积分），离线每 1000ms +1 单位（600 秒/积分） */
   pointsUnitsPerPoint: 600,
   pointsOnlineUnitMs: 100,

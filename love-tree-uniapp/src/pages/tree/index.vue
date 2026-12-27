@@ -453,7 +453,7 @@ function showPointsGuide() {
   const p = info.value?.points;
   if (!p) return;
   toast(
-    `在线每分钟 +${p.ratePerMinute} 积分，离线每分钟 +${p.offlineRate ?? 0.1} 积分（离线下线也在累计，速度为在线的 0.1 倍），每日最多 ${p.dailyCap} 积分（今日已得 ${p.todayEarned}）；免费次数用完后自动抵扣：浇水 ${p.costs.water} 积分 / 施肥 ${p.costs.fertilize} 积分`
+    `每天首次进入游戏额外 +${p.dailyBonus} 积分（不占每日上限）；在线每分钟 +${p.ratePerMinute} 积分，离线每分钟 +${p.offlineRate ?? 0.1} 积分，每日最多 ${p.dailyCap} 积分（今日已得 ${p.todayEarned}）；免费次数用完后自动抵扣：浇水 ${p.costs.water} 积分 / 施肥 ${p.costs.fertilize} 积分`
   );
 }
 
