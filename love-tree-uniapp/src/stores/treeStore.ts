@@ -15,6 +15,17 @@ import { STAGES } from '../config/stages';
 import { PlatformAdapter } from '../utils/platformAdapter';
 
 export type TimeTheme = 'day' | 'dusk' | 'night';
+export type ThemeMode = 'auto' | 'manual';
+
+export const THEME_LABELS: Record<TimeTheme, string> = { day: '白天', dusk: '黄昏', night: '夜晚' };
+
+/** 按本地时间推导主题：06:00–17:00 白天，17:00–19:00 黄昏，其余时间夜晚 */
+export function themeByTime(date: Date = new Date()): TimeTheme {
+  const hour = date.getHours() + date.getMinutes() / 60;
+  if (hour >= 6 && hour < 17) return 'day';
+  if (hour >= 17 && hour < 19) return 'dusk';
+  return 'night';
+}
 
 export interface FloatTip {
   id: number;
@@ -32,7 +43,8 @@ export const treeState = reactive({
   treeId: 0,
   info: null as TreeInfo | null,
   loading: false,
-  theme: 'day' as TimeTheme,
+  theme: themeByTime() as TimeTheme,
+  themeMode: 'auto' as ThemeMode,
   floatTips: [] as FloatTip[],
   /** 正在播放的全屏特效：'' | 'sakura' | 'fireworks' */
   activeEffect: '' as '' | 'sakura' | 'fireworks',
@@ -71,6 +83,39 @@ export function pushFloatTip(text: string, isCrit = false) {
     const idx = treeState.floatTips.findIndex((t) => t.id === id);
     if (idx > -1) treeState.floatTips.splice(idx, 1);
   }, 1400);
+}
+
+// ---------------------------------------------------------------------------
+// 主题：默认跟随时间，可手动临时切换（白天 → 黄昏 → 夜晚 → 自动）
+// ---------------------------------------------------------------------------
+
+/** 自动模式下按当前时间刷新主题；返回是否发生切换 */
+export function syncAutoTheme(notify = false): boolean {
+  if (treeState.themeMode !== 'auto') return false;
+  const next = themeByTime();
+  if (next === treeState.theme) return false;
+  treeState.theme = next;
+  if (notify) toast(`天色变了，已切换为${THEME_LABELS[next]}`);
+  return true;
+}
+
+/**
+ * 主题切换：手动按 白天 → 黄昏 → 夜晚 → 白天 循环预览；
+ * 轮到「当前时间对应的主题」时自动恢复跟随时间（3 下必回到自动）。
+ */
+export function cycleTheme() {
+  const order: TimeTheme[] = ['day', 'dusk', 'night'];
+  const auto = themeByTime();
+  const next = order[(order.indexOf(treeState.theme) + 1) % order.length];
+  if (next === auto) {
+    treeState.themeMode = 'auto';
+    treeState.theme = auto;
+    toast(`已恢复跟随时间：当前${THEME_LABELS[auto]}`);
+    return;
+  }
+  treeState.themeMode = 'manual';
+  treeState.theme = next;
+  toast(`已切换为${THEME_LABELS[next]}（手动）`);
 }
 
 // ---------------------------------------------------------------------------

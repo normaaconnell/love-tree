@@ -62,6 +62,7 @@
         </view>
         <view class="theme-switch" @tap="cycleTheme">
           <image class="theme-icon" :src="skyOrb" mode="aspectFit" />
+          <text class="theme-mode">{{ treeState.themeMode === 'auto' ? '自动' : '手动' }}</text>
         </view>
       </view>
 
@@ -383,6 +384,8 @@ import {
   stopPolling,
   resolveInitialTree,
   renameTree,
+  cycleTheme,
+  syncAutoTheme,
   toast
 } from '../../stores/treeStore';
 import { PlatformAdapter } from '../../utils/platformAdapter';
@@ -481,6 +484,7 @@ onLoad(async (query: any) => {
 });
 
 onShow(() => {
+  syncAutoTheme(true);
   if (treeState.token && treeState.treeId) {
     refresh();
     startPolling(8000);
@@ -529,11 +533,8 @@ function tick() {
   const m = Math.floor((diff % 3600000) / 60000);
   const s = Math.floor((diff % 60000) / 1000);
   comboCountdown.value = `${pad(h)}:${pad(m)}:${pad(s)}`;
-}
-
-function cycleTheme() {
-  const order = ['day', 'dusk', 'night'] as const;
-  treeState.theme = order[(order.indexOf(treeState.theme) + 1) % order.length];
+  // 自动模式下，到点（06:00 / 17:00 / 19:00）即刻跟随时间切换主题
+  syncAutoTheme(true);
 }
 
 function tapTree() {
@@ -920,19 +921,27 @@ async function cycleDebugEvent() {
   margin-top: 4rpx;
 }
 .theme-switch {
-  width: 68rpx;
-  height: 68rpx;
+  width: 74rpx;
+  height: 74rpx;
   border-radius: 16rpx;
   background: var(--paper-deep);
   border: 2rpx solid var(--line);
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
 .theme-icon {
-  width: 44rpx;
-  height: 44rpx;
+  width: 40rpx;
+  height: 40rpx;
+}
+.theme-mode {
+  font-size: 16rpx;
+  line-height: 1.3;
+  color: var(--ink-soft);
+  font-weight: 600;
+  margin-top: 2rpx;
 }
 
 .progress-box {
