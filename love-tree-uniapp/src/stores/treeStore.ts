@@ -2,6 +2,7 @@ import { reactive, computed } from 'vue';
 import { api } from '../api';
 import type {
   ActionResult,
+  BindResult,
   GreenhouseItem,
   HoleAnswerResult,
   HoleQuestionView,
@@ -362,10 +363,30 @@ export async function loadTreeList(): Promise<void> {
   }
 }
 
-export async function bindTree(partnerId: string, treeName: string): Promise<number | null> {
+export async function bindTree(partnerId: string, treeName?: string): Promise<BindResult | null> {
   try {
-    const res = await api.bind(partnerId.trim(), treeName.trim());
-    toast('合种成功，一起照顾小树吧～');
+    const res = await api.bind(partnerId.trim(), treeName?.trim() || undefined);
+    if (res.merged) {
+      toast(res.partnerExp > 0 ? `两棵小树已合二为一，成长值合计 ${res.exp}` : `结合成功，一起照顾「${res.treeName}」`);
+    } else {
+      toast('合种成功，一起照顾小树吧～');
+    }
+    return res;
+  } catch (e: any) {
+    toast(errText(e));
+    return null;
+  }
+}
+
+export async function createSoloTree(treeName: string): Promise<number | null> {
+  const name = (treeName || '').trim();
+  if (name.length < 2 || name.length > 12) {
+    toast('小树名字需要 2-12 个字');
+    return null;
+  }
+  try {
+    const res = await api.createTree(name);
+    toast(`已种下「${res.treeName}」`);
     return res.treeId;
   } catch (e: any) {
     toast(errText(e));

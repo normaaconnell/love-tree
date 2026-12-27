@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { In } from 'typeorm';
+import { In, IsNull } from 'typeorm';
 import { CoupleTreeEntity } from '../entities/couple-tree.entity';
 import { UserEntity } from '../entities/user.entity';
 import { TreeDailyActionEntity } from '../entities/tree-daily-action.entity';
@@ -93,15 +93,17 @@ export class TreeService {
     });
     const active = [];
     for (const t of list.filter((x) => x.status === 1)) {
-      const partnerId = t.userAId === userId ? t.userBId : t.userAId;
+      const solo = !t.userBId;
+      const partnerId = solo ? null : t.userAId === userId ? t.userBId : t.userAId;
       active.push({
         treeId: t.id,
         treeName: t.treeName,
         exp: t.exp,
         level: t.level,
         levelName: STAGES.find((s) => s.level === t.level)?.name || '',
+        mode: solo ? 'solo' : 'couple',
         partnerId,
-        partnerName: await this.nickname(partnerId),
+        partnerName: partnerId ? await this.nickname(partnerId) : '',
         days: this.daysOf(t)
       });
     }
@@ -112,12 +114,102 @@ export class TreeService {
     };
   }
 
-  async bind(userId: string, partnerId: string, treeName: string) {
-    if (partnerId === userId) throw new BizException('不能和自己合种小树哦');
+  /** 创建个人小树：每个用户同时最多一棵活跃的个人树（user_b_id 为 NULL） */
+  async createSolo(userId: string, treeName: string) {
     const nameErr = validateTreeName(treeName);
     if (nameErr) throw new BizException(nameErr);
 
-    return this.lock.run({ users: [userId, partnerId] }, async () => {
+    return this.lock.run({ users: [userId] }, async () => {
+      const existing = await this.trees.findOne({ where: { userAId: userId, userBId: IsNull(), status: 1 } });
+      if (existing) throw new BizException('你已经有一棵自己的小树啦，直接去照顾它吧', 409);
+
+      const activeCount = await this.trees.count({
+        where: [{ userAId: userId, status: 1 }, { userBId: userId, status: 1 }]
+      });
+      if (activeCount >= MAX_ACTIVE_TREES_PER_USER) {
+        throw new BizException(`每人同时最多照顾 ${MAX_ACTIVE_TREES_PER_USER} 棵小树，先完成或移栽一棵吧`);
+      }
+
+      const tree = this.trees.create({
+        userAId: userId,
+        userBId: null,
+        treeName: treeName.trim(),
+        exp: 0,
+        level: 1,
+        status: 1,
+        activeEvent: 'none',
+        activeQuestionId: null,
+        questionSnapshot: null,
+        lastActorId: null,
+        comboExpireAt: null
+      });
+      await this.trees.save(tree);
+      const nick = await this.nickname(userId);
+      await this.addLog(tree.id, userId, 'system', `${nick} 种下了自己的小树「${tree.treeName}」，等 TA 来一起照顾吧`);
+      return { treeId: tree.id, treeName: tree.treeName, exp: tree.exp, mode: 'solo' };
+    });
+  }
+
+  /** 合并时把 source 树的道具 / 每日计数 / 答题 / 订单 / 日志迁移到 target 树 */
+  private async moveTreeData(source: CoupleTreeEntity, targetId: number) {
+    const items = await this.userItems.find({ where: { treeId: source.id } });
+    for (const it of items) {
+      const exist = await this.userItems.findOne({ where: { treeId: targetId, userId: it.userId, itemId: it.itemId } });
+      if (exist) {
+        exist.quantity += it.quantity;
+        await this.userItems.save(exist);
+        await this.userItems.delete({ id: it.id });
+      } else {
+        it.treeId = targetId;
+        await this.userItems.save(it);
+      }
+    }
+    const days = await this.daily.find({ where: { treeId: source.id } });
+    for (const row of days) {
+      const exist = await this.daily.findOne({ where: { treeId: targetId, userId: row.userId, actionDate: row.actionDate } });
+      if (exist) {
+        exist.waterCount += row.waterCount;
+        exist.fertilizeCount += row.fertilizeCount;
+        await this.daily.save(exist);
+        await this.daily.delete({ id: row.id });
+      } else {
+        row.treeId = targetId;
+        await this.daily.save(row);
+      }
+    }
+    const answers = await this.answers.find({ where: { treeId: source.id } });
+    for (const row of answers) {
+      const exist = await this.answers.findOne({ where: { treeId: targetId, questionId: row.questionId } });
+      if (exist) await this.answers.delete({ id: row.id });
+      else {
+        row.treeId = targetId;
+        await this.answers.save(row);
+      }
+    }
+    await this.lock.repo(ShopOrderEntity).update({ treeId: source.id }, { treeId: targetId });
+    await this.logs.update({ treeId: source.id }, { treeId: targetId });
+  }
+
+  /**
+   * 和 TA 结合：
+   * - 双方都有个人小树 → 合并为一棵，成长值相加（封顶 3500），道具 / 日志 / 订单一并并入发起方的小树
+   * - 只有一方有个人小树 → 直接成为两人的合种树（成长值保留）
+   * - 双方都没有个人小树 → 新建合种树
+   */
+  async bind(userId: string, partnerId: string, treeName?: string) {
+    if (partnerId === userId) throw new BizException('不能和自己结合哦');
+    const trimmedName = (treeName || '').trim();
+    if (trimmedName) {
+      const nameErr = validateTreeName(trimmedName);
+      if (nameErr) throw new BizException(nameErr);
+    }
+
+    // 事务外预读双方个人树 id，按固定顺序加锁；事务内会再次校验，防止期间状态变化
+    const preA = await this.trees.findOne({ where: { userAId: userId, userBId: IsNull(), status: 1 } });
+    const preB = await this.trees.findOne({ where: { userAId: partnerId, userBId: IsNull(), status: 1 } });
+    const preIds = [preA?.id, preB?.id].filter((x): x is number => !!x);
+
+    return this.lock.run({ users: [userId, partnerId], treeIds: preIds }, async () => {
       const partner = await this.users.findOne({ where: { id: partnerId } });
       if (!partner) throw new BizException('对方还没有来过小树，先邀请 TA 登录一次吧', 404);
       if (!partner.isVerified) throw new BizException('对方尚未完成实名认证，暂时无法合种');
@@ -130,34 +222,73 @@ export class TreeService {
       });
       if (existing) throw new BizException('你们已经有一棵合种中的小树啦，直接去照顾它吧', 409);
 
-      const activeCount = await this.trees.count({
-        where: [{ userAId: userId, status: 1 }, { userBId: userId, status: 1 }]
-      });
-      if (activeCount >= MAX_ACTIVE_TREES_PER_USER) {
-        throw new BizException(`每人同时最多合种 ${MAX_ACTIVE_TREES_PER_USER} 棵小树，先完成或移栽一棵吧`);
+      const aTree = await this.trees.findOne({ where: { userAId: userId, userBId: IsNull(), status: 1 } });
+      const bTree = await this.trees.findOne({ where: { userAId: partnerId, userBId: IsNull(), status: 1 } });
+      const keyOf = (ids: Array<number | null | undefined>) =>
+        [...new Set(ids.filter((x): x is number => !!x))].sort((x, y) => x - y).join(',');
+      if (keyOf(preIds) !== keyOf([aTree?.id, bTree?.id])) {
+        throw new BizException('小树状态刚刚发生了变化，请再试一次', 409);
       }
 
-      const partnerCount = await this.trees.count({
-        where: [{ userAId: partnerId, status: 1 }, { userBId: partnerId, status: 1 }]
-      });
-      if (partnerCount >= MAX_ACTIVE_TREES_PER_USER) throw new BizException('对方的合种数量已达上限');
+      const aActive = await this.trees.count({ where: [{ userAId: userId, status: 1 }, { userBId: userId, status: 1 }] });
+      const bActive = await this.trees.count({ where: [{ userAId: partnerId, status: 1 }, { userBId: partnerId, status: 1 }] });
+      // 个人树结合后只是转为合种树，不额外占用名额
+      if (aActive + (aTree ? 0 : 1) > MAX_ACTIVE_TREES_PER_USER) {
+        throw new BizException(`每人同时最多照顾 ${MAX_ACTIVE_TREES_PER_USER} 棵小树，先完成或移栽一棵吧`);
+      }
+      if (bActive + (bTree ? 0 : 1) > MAX_ACTIVE_TREES_PER_USER) throw new BizException('对方的合种数量已达上限');
 
+      const nickA = await this.nickname(userId);
+
+      // 情况 1：双方都有个人小树 → 合并到发起方的树，成长值相加
+      if (aTree && bTree) {
+        const expA = aTree.exp;
+        const expB = bTree.exp;
+        const totalExp = Math.min(MAX_EXP, expA + expB);
+        await this.moveTreeData(bTree, aTree.id);
+        aTree.userBId = partnerId;
+        aTree.exp = totalExp;
+        aTree.level = levelForExp(totalExp);
+        // 合并后重新开始默契窗口（两棵单人树此前都未进入双人配合）
+        aTree.lastActorId = null;
+        aTree.comboExpireAt = null;
+        await this.trees.save(aTree);
+        await this.trees.delete({ id: bTree.id });
+        await this.addLog(aTree.id, userId, 'merge', `${nickA} 和 ${partner.nickname} 结合了，两棵小树合二为一，成长值 ${expA} + ${expB} = ${totalExp}`);
+        return { treeId: aTree.id, treeName: aTree.treeName, merged: true, exp: aTree.exp, level: aTree.level, fromExp: expA, partnerExp: expB };
+      }
+
+      // 情况 2：只有一方有个人小树 → 直接成为两人的合种树
+      if (aTree || bTree) {
+        const target = (aTree || bTree)!;
+        const joinerId = aTree ? partnerId : userId;
+        target.userBId = joinerId;
+        if (trimmedName) target.treeName = trimmedName;
+        target.lastActorId = null;
+        target.comboExpireAt = null;
+        await this.trees.save(target);
+        const joinerNick = await this.nickname(joinerId);
+        await this.addLog(target.id, userId, 'merge', `${nickA} 和 ${partner.nickname} 结合了，${joinerNick} 加入「${target.treeName}」，一起照顾这棵小树`);
+        return { treeId: target.id, treeName: target.treeName, merged: true, exp: target.exp, level: target.level, fromExp: target.exp, partnerExp: 0 };
+      }
+
+      // 情况 3：双方都没有个人小树 → 新建合种树
       const tree = this.trees.create({
         userAId: userId,
         userBId: partnerId,
-        treeName: treeName.trim(),
+        treeName: trimmedName || '我们的约定树',
         exp: 0,
         level: 1,
         status: 1,
         activeEvent: 'none',
         activeQuestionId: null,
+        questionSnapshot: null,
         lastActorId: null,
         comboExpireAt: null
       });
       await this.trees.save(tree);
-      const nick = await this.nickname(userId);
-      await this.addLog(tree.id, userId, 'system', `${nick} 和 ${partner.nickname} 一起种下了「${tree.treeName}」，快快浇水发芽吧！`);
-      return { treeId: tree.id, treeName: tree.treeName };
+      await this.addLog(tree.id, userId, 'system', `${nickA} 和 ${partner.nickname} 一起种下了「${tree.treeName}」，快快浇水发芽吧！`);
+      return { treeId: tree.id, treeName: tree.treeName, merged: false, exp: 0, level: 1, fromExp: 0, partnerExp: 0 };
     });
   }
 
@@ -173,7 +304,13 @@ export class TreeService {
       tree.comboExpireAt = null;
       tree.lastActorId = null;
       await this.trees.save(tree);
-      await this.addLog(tree.id, userId, 'transplant', '你们把这棵小树移栽到了回忆温室，曾经的美好都会留在这里');
+      const solo = !tree.userBId;
+      await this.addLog(
+        tree.id,
+        userId,
+        'transplant',
+        solo ? '这棵小树被移栽到了回忆温室，独自照顾的日子也值得纪念' : '你们把这棵小树移栽到了回忆温室，曾经的美好都会留在这里'
+      );
       return { treeId: tree.id, status: 3 };
     });
   }
@@ -185,7 +322,7 @@ export class TreeService {
     });
     const result = [];
     for (const t of list) {
-      const partnerId = t.userAId === userId ? t.userBId : t.userAId;
+      const partnerId = t.userBId ? (t.userAId === userId ? t.userBId : t.userAId) : null;
       const lastLog = await this.logs.findOne({ where: { treeId: t.id }, order: { id: 'DESC' } });
       result.push({
         treeId: t.id,
@@ -194,8 +331,9 @@ export class TreeService {
         level: t.level,
         levelName: STAGES.find((s) => s.level === t.level)?.name || '',
         days: this.daysOf(t),
+        mode: partnerId ? 'couple' : 'solo',
         partnerId,
-        partnerName: await this.nickname(partnerId),
+        partnerName: partnerId ? await this.nickname(partnerId) : '',
         transplantedAt: t.updatedAt,
         lastLog: lastLog ? { text: lastLog.content, time: lastLog.createdAt } : null
       });
@@ -225,10 +363,11 @@ export class TreeService {
 
   async buildInfo(userId: string, tree: CoupleTreeEntity) {
     const isA = tree.userAId === userId;
-    const partnerId = isA ? tree.userBId : tree.userAId;
+    const solo = !tree.userBId;
+    const partnerId = isA ? tree.userBId : tree.userAId; // 个人树为 null
     const [meUser, partnerUser] = await Promise.all([
       this.users.findOne({ where: { id: userId } }),
-      this.users.findOne({ where: { id: partnerId } })
+      partnerId ? this.users.findOne({ where: { id: partnerId } }) : Promise.resolve(null)
     ]);
 
     const today = todayStr();
@@ -301,11 +440,12 @@ export class TreeService {
         status: tree.status,
         days: this.daysOf(tree),
         isA,
+        mode: solo ? 'solo' : 'couple',
         lastActorId: tree.lastActorId,
         comboExpireAt: comboAt ? comboAt.getTime() : null,
-        comboActive: !!comboAt && comboAt.getTime() > now,
+        comboActive: !solo && !!comboAt && comboAt.getTime() > now,
         me: { id: userId, nickname: meUser?.nickname || '我' },
-        partner: { id: partnerId, nickname: partnerUser?.nickname || 'TA' }
+        partner: partnerId ? { id: partnerId, nickname: partnerUser?.nickname || 'TA' } : null
       },
       stage,
       daily: {
@@ -357,16 +497,17 @@ export class TreeService {
 
       const now = Date.now();
       const comboAt = toDate(tree.comboExpireAt);
-      // 默契暴击：上一次操作是对方且在 2 小时窗口内（本人连续操作不触发）
-      const isCrit = !!comboAt && comboAt.getTime() > now && !!tree.lastActorId && tree.lastActorId !== userId;
+      const solo = !tree.userBId;
+      // 默契暴击：仅双人合种树生效；上一次操作是对方且在 2 小时窗口内（本人连续操作不触发）
+      const isCrit = !solo && !!comboAt && comboAt.getTime() > now && !!tree.lastActorId && tree.lastActorId !== userId;
       const base = type === 'water' ? RULES.waterExp : RULES.fertilizeExp;
       const expToAdd = base + (isCrit ? RULES.comboExp : 0);
 
       const levelBefore = tree.level;
       const result = this.applyExp(tree, expToAdd);
-      // 本次操作重新开启 2 小时默契窗口
       tree.lastActorId = userId;
-      tree.comboExpireAt = new Date(now + RULES.comboWindowMs);
+      // 个人小树没有默契窗口；双人树每次操作重新开启 2 小时窗口
+      tree.comboExpireAt = solo ? null : new Date(now + RULES.comboWindowMs);
 
       if (type === 'water') row.waterCount = used + 1;
       else row.fertilizeCount = used + 1;
@@ -390,7 +531,7 @@ export class TreeService {
         level: tree.level,
         leveledUp: result.leveledUp,
         levelName: STAGES.find((s) => s.level === tree.level)?.name || '',
-        comboExpireAt: tree.comboExpireAt.getTime(),
+        comboExpireAt: tree.comboExpireAt ? tree.comboExpireAt.getTime() : null,
         daily: {
           waterLeft: Math.max(0, RULES.waterDailyLimit - row.waterCount),
           fertilizeLeft: Math.max(0, RULES.fertilizeDailyLimit - row.fertilizeCount)
@@ -459,12 +600,13 @@ export class TreeService {
         if (usable) {
           usable.quantity -= 1;
           await this.userItems.save(usable);
-          await this.addLog(tree.id, null, 'event', '自动防雨棚生效，替你们挡住了突降暴雨');
+          await this.addLog(tree.id, null, 'event', '自动防雨棚生效，挡住了突降暴雨');
           return { autoResolved: true, eventType, activeEvent: tree.activeEvent, umbrellaLeft: umbrellas.reduce((a, u) => a + u.quantity, 0) };
         }
       }
 
       if (eventType === 'treehole') {
+        if (!tree.userBId) throw new BizException('个人小树先和 TA 结合，才能一起玩树洞问答');
         const q = await this.pickQuestion(tree);
         if (!q) throw new BizException('题库里的题目都被你们答完啦，等管理后台补充新题吧');
         this.setQuestion(tree, q);
@@ -535,6 +677,7 @@ export class TreeService {
     return this.lock.run({ treeId }, async () => {
       const tree = await this.getTreeForUser(userId, treeId);
       if (tree.status !== 1) throw new BizException('小树不在正常合种状态');
+      if (!tree.userBId) throw new BizException('合种后才能一起玩树洞问答', 409);
       if (tree.activeEvent !== 'treehole' || tree.activeQuestionId !== Number(questionId)) {
         throw new BizException('这道树洞题已经结束啦，刷新看看新动态吧', 409);
       }
@@ -607,6 +750,7 @@ export class TreeService {
     return this.lock.run({ treeId }, async () => {
       const tree = await this.getTreeForUser(userId, treeId);
       if (tree.status !== 1) throw new BizException('小树不在正常合种状态');
+      if (!tree.userBId) throw new BizException('合种后才能一起玩树洞问答', 409);
       if (tree.activeEvent !== 'treehole' || tree.activeQuestionId !== Number(questionId)) {
         throw new BizException('这道树洞题已经结束啦', 409);
       }
@@ -644,6 +788,7 @@ export class TreeService {
     return this.lock.run({ treeId }, async () => {
       const tree = await this.getTreeForUser(userId, treeId);
       if (tree.status !== 1) throw new BizException('小树不在正常合种状态');
+      if (!tree.userBId) throw new BizException('合种后才能一起玩树洞问答', 409);
       if (tree.activeEvent !== 'treehole' || !tree.activeQuestionId) throw new BizException('当前没有进行中的树洞问答', 409);
       if (tree.activeQuestionId !== questionId) throw new BizException('题目已更新，请刷新后重试', 409);
       const answer = await this.answers.findOneBy({ treeId: tree.id, questionId });

@@ -11,6 +11,11 @@ export class LoginDto {
 
 export class BindDto {
   @IsString() @IsNotEmpty() @MaxLength(64) partnerId: string;
+  /** 选填：新建合种树时使用；合并/加入已有小树时作为可选改名 */
+  @IsOptional() @IsString() @Length(2, 32) treeName?: string;
+}
+
+export class CreateTreeDto {
   @IsString() @Length(2, 32) treeName: string;
 }
 

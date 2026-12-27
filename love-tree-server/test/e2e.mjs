@@ -390,6 +390,100 @@ async function main() {
   await fail('非法 treeId 返回 400', 'GET', '/tree/info?treeId=abc', { token: A }, 400);
 
   // =========================================================================
+  section('个人小树：创建、单人限制、与 TA 结合合并');
+  const loginD = await ok('用户 user_D 登录', 'POST', '/auth/login', { body: { userId: 'user_D', nickname: '小北' } });
+  const loginE = await ok('用户 user_E 登录', 'POST', '/auth/login', { body: { userId: 'user_E', nickname: '小南' } });
+  const loginF = await ok('用户 user_F 登录', 'POST', '/auth/login', { body: { userId: 'user_F', nickname: '小西' } });
+  const loginG = await ok('用户 user_G 登录', 'POST', '/auth/login', { body: { userId: 'user_G', nickname: '小东' } });
+  const D = loginD.token;
+  const E = loginE.token;
+  const F = loginF.token;
+  const G = loginG.token;
+
+  await fail('个人树名过短返回 400', 'POST', '/tree/create', { token: D, body: { treeName: '树' } }, 400);
+  await fail('个人树名含违规词返回 400', 'POST', '/tree/create', { token: D, body: { treeName: '代孕小树' } }, 400);
+  const dTree = await ok('user_D 创建自己的个人小树', 'POST', '/tree/create', { token: D, body: { treeName: '小北的树' } });
+  assert('个人树返回 mode=solo / exp=0', dTree.mode === 'solo' && dTree.exp === 0 && !!dTree.treeId, dTree);
+  const treeD = dTree.treeId;
+  await fail('同一用户重复创建个人树返回 409', 'POST', '/tree/create', { token: D, body: { treeName: '第二棵' } }, 409);
+  const treeE = (await ok('user_E 创建自己的个人小树', 'POST', '/tree/create', { token: E, body: { treeName: '小南的树' } })).treeId;
+  const fTree = (await ok('user_F 创建自己的个人小树', 'POST', '/tree/create', { token: F, body: { treeName: '小西的树' } })).treeId;
+
+  const infoD0 = await ok('D 查看个人小树详情', 'GET', `/tree/info?treeId=${treeD}`, { token: D });
+  assert('个人树 mode=solo、partner=null、第 1 天', infoD0.tree.mode === 'solo' && infoD0.tree.partner === null && infoD0.tree.days === 1, infoD0.tree);
+  assert('个人树每日次数满格', infoD0.daily.waterLeft === 1 && infoD0.daily.fertilizeLeft === 1, infoD0.daily);
+  const listD0 = await ok('D 的树列表含个人树', 'GET', '/tree/list', { token: D });
+  assert('列表项标记 mode=solo 且 partnerName 为空', listD0.active.length === 1 && listD0.active[0].mode === 'solo' && listD0.active[0].partnerName === '', listD0.active);
+  await fail('非本人操作他人个人树返回 403', 'POST', '/tree/action', { token: E, body: { treeId: treeD, type: 'water' } }, 403);
+
+  const dWater = await ok('D 给个人小树浇水 +30（不暴击）', 'POST', '/tree/action', { token: D, body: { treeId: treeD, type: 'water' } });
+  assert('exp 0→30，isCrit=false，comboExpireAt=null', dWater.exp === 30 && dWater.isCrit === false && dWater.comboExpireAt === null, dWater);
+  const dFert = await ok('D 给个人小树施肥 +20（仍不暴击）', 'POST', '/tree/action', { token: D, body: { treeId: treeD, type: 'fertilize' } });
+  assert('exp 30→50，没产生默契窗口', dFert.exp === 50 && dFert.isCrit === false && dFert.comboExpireAt === null, dFert);
+  await fail('D 今日次数已用完', 'POST', '/tree/action', { token: D, body: { treeId: treeD, type: 'water' } }, 400);
+
+  await fail('管理端给个人树触发树洞问答返回 400', 'POST', `/admin/trees/${treeD}/trigger-event`, { token: adminToken, body: { eventType: 'treehole' } }, 400);
+  const dCater = await ok('管理端给个人树触发毛毛虫', 'POST', `/admin/trees/${treeD}/trigger-event`, { token: adminToken, body: { eventType: 'caterpillar' } });
+  assert('个人树可正常进入毛毛虫事件', dCater.activeEvent === 'caterpillar', dCater);
+  const dResolve = await ok('D 独自赶走毛毛虫 +60，升到 Lv.2', 'POST', '/tree/event/resolve', { token: D, body: { treeId: treeD, eventType: 'caterpillar' } });
+  assert('exp 50→110，level 2', dResolve.exp === 110 && dResolve.level === 2, dResolve);
+
+  const orderE = await ok('E 为个人树下单营养液', 'POST', '/shop/order', { token: E, body: { treeId: treeE, itemId: 'nutrient', channel: 'wx_h5' } });
+  await ok('E 支付营养液', 'POST', '/pay/mock-notify', { token: E, body: { orderNo: orderE.orderNo } });
+  const orderD = await ok('D 为个人树下单偷看卡', 'POST', '/shop/order', { token: D, body: { treeId: treeD, itemId: 'peek', channel: 'wx_h5' } });
+  await ok('D 支付偷看卡', 'POST', '/pay/mock-notify', { token: D, body: { orderNo: orderD.orderNo } });
+  const orderEUmb = await ok('E 为个人树下单防雨棚', 'POST', '/shop/order', { token: E, body: { treeId: treeE, itemId: 'umbrella' } });
+  await ok('E 支付防雨棚', 'POST', '/pay/mock-notify', { token: E, body: { orderNo: orderEUmb.orderNo } });
+  const infoE0 = await ok('E 查看合并前的个人树', 'GET', `/tree/info?treeId=${treeE}`, { token: E });
+  assert('E 个人树 exp=150，防雨棚 1', infoE0.tree.exp === 150 && infoE0.stock.umbrella === 1, { exp: infoE0.tree.exp, stock: infoE0.stock });
+
+  // 双方都有个人树 → 合并：成长值相加、道具/日志/订单并入、原树删除
+  const merged = await ok('D 与 E 结合：两棵个人小树合并', 'POST', '/tree/bind', { token: D, body: { partnerId: 'user_E' } });
+  assert(
+    '合并结果：merged=true，保留发起方树，成长值 110+150=260，Lv.2',
+    merged.merged === true && merged.treeId === treeD && merged.treeName === '小北的树' && merged.exp === 260 && merged.level === 2 && merged.fromExp === 110 && merged.partnerExp === 150,
+    merged
+  );
+  const infoD1 = await ok('合并后 D 查看合种树', 'GET', `/tree/info?treeId=${treeD}`, { token: D });
+  assert('树变为 couple，伙伴是 小南，exp 260', infoD1.tree.mode === 'couple' && infoD1.tree.partner?.nickname === '小南' && infoD1.tree.exp === 260 && infoD1.tree.level === 2, infoD1.tree);
+  assert('D 的偷看卡保留，并共享 E 的防雨棚', infoD1.stock.peek === 1 && infoD1.stock.umbrella === 1, infoD1.stock);
+  assert('D 当日已用的每日次数带入合并树', infoD1.daily.waterLeft === 0 && infoD1.daily.fertilizeLeft === 0, infoD1.daily);
+  assert('日志并入并新增合并记录（110 + 150 = 260）', infoD1.logs.some((l) => l.type === 'merge' && l.text.includes('合二为一') && l.text.includes('110 + 150 = 260')), infoD1.logs.slice(0, 6));
+  const infoE1 = await ok('合并后 E 查看同一棵合种树', 'GET', `/tree/info?treeId=${treeD}`, { token: E });
+  assert('E 视角：伙伴 小北，exp 260，共享防雨棚、无偷看卡', infoE1.tree.partner?.nickname === '小北' && infoE1.tree.exp === 260 && infoE1.stock.peek === 0 && infoE1.stock.umbrella === 1, { tree: infoE1.tree, stock: infoE1.stock });
+  await fail('E 原来的个人树已被合并删除', 'GET', `/tree/info?treeId=${treeE}`, { token: E }, 404);
+  const listE1 = await ok('E 的树列表只剩合并后的合种树', 'GET', '/tree/list', { token: E });
+  assert('E 仅有 1 棵 couple 树且指向合并树', listE1.active.length === 1 && listE1.active[0].treeId === treeD && listE1.active[0].mode === 'couple', listE1.active);
+  const eAction = await ok('E 在合并后的树上首次浇水（不暴击，重新开启默契窗口）', 'POST', '/tree/action', { token: E, body: { treeId: treeD, type: 'water' } });
+  assert('E 浇水 +30 → exp 290，并开启默契窗口', eAction.exp === 290 && eAction.isCrit === false && eAction.gained === 30 && !!eAction.comboExpireAt, eAction);
+  await fail('D 今日施肥次数已随个人树带入合并树，无法再次施肥', 'POST', '/tree/action', { token: D, body: { treeId: treeD, type: 'fertilize' } }, 400);
+
+  const eOrders = await ok('管理端查询 E 的订单', 'GET', '/admin/orders?buyerId=user_E&pageSize=20', { token: adminToken });
+  assert('E 的 2 笔订单 treeId 已迁移到合并树', eOrders.total === 2 && eOrders.list.every((o) => o.treeId === treeD), eOrders.list.map((o) => ({ no: o.orderNo, treeId: o.treeId })));
+
+  // 情况 2：只有一方有个人小树 → 直接成为两人的合种树
+  const fWater = await ok('F 给个人小树浇水 +30', 'POST', '/tree/action', { token: F, body: { treeId: fTree, type: 'water' } });
+  assert('F 个人树 exp=30', fWater.exp === 30, fWater);
+  const single = await ok('没有树的 G 与 F 结合：直接共用 F 的个人树', 'POST', '/tree/bind', { token: G, body: { partnerId: 'user_F' } });
+  assert('merged=true，复用 F 的个人树，exp 保留 30', single.merged === true && single.treeId === fTree && single.exp === 30 && single.treeName === '小西的树' && single.partnerExp === 0, single);
+  const infoG = await ok('G 查看结合后的合种树', 'GET', `/tree/info?treeId=${fTree}`, { token: G });
+  assert('G 视角：couple、伙伴 小西、exp 30', infoG.tree.mode === 'couple' && infoG.tree.partner?.nickname === '小西' && infoG.tree.exp === 30, infoG.tree);
+  const listF = await ok('F 的树列表：个人树已转为合种树', 'GET', '/tree/list', { token: F });
+  assert('F 列表 1 棵 couple 树，伙伴 小东', listF.active.length === 1 && listF.active[0].treeId === fTree && listF.active[0].mode === 'couple' && listF.active[0].partnerName === '小东', listF.active);
+  await fail('G 与 F 重复结合返回 409', 'POST', '/tree/bind', { token: G, body: { partnerId: 'user_F' } }, 409);
+
+  const gSolo = await ok('G 在 1 棵合种树之外再创建个人小树', 'POST', '/tree/create', { token: G, body: { treeName: '小东的树' } });
+  assert('G 个人树创建成功（活跃树达 2 棵上限）', gSolo.mode === 'solo' && !!gSolo.treeId, gSolo);
+  await fail('G 已有个人树后再建返回 409', 'POST', '/tree/create', { token: G, body: { treeName: '第三棵' } }, 409);
+
+  // 可选 treeName：只有一方有树时传入名字作为改名
+  const hLogin = await ok('用户 user_H 登录', 'POST', '/auth/login', { body: { userId: 'user_H', nickname: '小北北' } });
+  const H = hLogin.token;
+  const renamedMerge = await ok('H 与已有个人树的 G 结合并携带新树名', 'POST', '/tree/bind', { token: H, body: { partnerId: 'user_G', treeName: '小东和小北' } });
+  // G 已有一棵合种树（上限 2）且个人树存在 → 结合不新增名额，允许；使用 G 的个人树并改名
+  assert('结合后保留 G 的个人树并按传入名字改名', renamedMerge.merged === true && renamedMerge.treeName === '小东和小北' && renamedMerge.exp === 0, renamedMerge);
+
+  // =========================================================================
   console.log('\n==============================');
   console.log(`测试完成：通过 ${passed} 项，失败 ${failed} 项`);
   console.log('==============================');

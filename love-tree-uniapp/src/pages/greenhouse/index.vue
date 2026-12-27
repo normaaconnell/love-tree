@@ -25,7 +25,7 @@
           </view>
           <view class="gh-meta">
             <text class="gh-name p-title">{{ g.treeName }}</text>
-            <text class="gh-sub">与 {{ g.partnerName }} · 合种 {{ g.days }} 天 · Lv.{{ g.level }} {{ g.levelName }}</text>
+            <text class="gh-sub">{{ g.mode === 'solo' ? '个人小树' : '与 ' + g.partnerName }} · 第 {{ g.days }} 天 · Lv.{{ g.level }} {{ g.levelName }}</text>
           </view>
           <text class="gh-exp">{{ g.exp }} 成长值</text>
         </view>

@@ -38,7 +38,8 @@
             <td style="font-weight: 600">{{ t.treeName }}</td>
             <td>
               <div>{{ t.userAName }} <span class="muted mono">({{ t.userAId }})</span></div>
-              <div style="margin-top: 2px">{{ t.userBName }} <span class="muted mono">({{ t.userBId }})</span></div>
+              <div v-if="t.userBId" style="margin-top: 2px">{{ t.userBName }} <span class="muted mono">({{ t.userBId }})</span></div>
+              <div v-else style="margin-top: 2px"><span class="tag slate">个人小树</span></div>
             </td>
             <td>{{ t.exp }} · Lv.{{ t.level }} {{ t.levelName }}</td>
             <td>
@@ -51,7 +52,7 @@
               <div style="display: flex; gap: 6px; flex-wrap: wrap">
                 <button class="btn ghost sm" :disabled="t.status !== 1 || busyId === t.id" @click="fire(t, 'rainstorm')">暴雨</button>
                 <button class="btn ghost sm" :disabled="t.status !== 1 || busyId === t.id" @click="fire(t, 'caterpillar')">毛毛虫</button>
-                <button class="btn ghost sm" :disabled="t.status !== 1 || busyId === t.id" @click="fire(t, 'treehole')">树洞</button>
+                <button class="btn ghost sm" :disabled="t.status !== 1 || busyId === t.id || !t.userBId" :title="t.userBId ? '' : '个人小树需先结合才能玩树洞'" @click="fire(t, 'treehole')">树洞</button>
               </div>
             </td>
           </tr>

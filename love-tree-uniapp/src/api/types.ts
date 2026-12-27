@@ -74,11 +74,14 @@ export interface TreeInfo {
     status: number;
     days: number;
     isA: boolean;
+    /** solo=个人小树（尚未和 TA 结合）；couple=两人合种树 */
+    mode: 'solo' | 'couple';
     lastActorId: string | null;
     comboExpireAt: number | null;
     comboActive: boolean;
     me: { id: string; nickname: string };
-    partner: { id: string; nickname: string };
+    /** 个人小树时为 null */
+    partner: { id: string; nickname: string } | null;
   };
   stage: StageInfo;
   daily: DailyInfo;
@@ -100,7 +103,7 @@ export interface ActionResult {
   level: number;
   leveledUp: boolean;
   levelName: string;
-  comboExpireAt: number;
+  comboExpireAt: number | null;
   daily: { waterLeft: number; fertilizeLeft: number };
 }
 
@@ -183,7 +186,9 @@ export interface TreeListItem {
   exp: number;
   level: number;
   levelName: string;
-  partnerId: string;
+  /** solo=个人小树；couple=合种树 */
+  mode: 'solo' | 'couple';
+  partnerId: string | null;
   partnerName: string;
   days: number;
 }
@@ -201,8 +206,29 @@ export interface GreenhouseItem {
   level: number;
   levelName: string;
   days: number;
-  partnerId: string;
+  mode: 'solo' | 'couple';
+  partnerId: string | null;
   partnerName: string;
   transplantedAt: string;
   lastLog: { text: string; time: string } | null;
+}
+
+export interface CreateTreeResult {
+  treeId: number;
+  treeName: string;
+  exp: number;
+  mode: 'solo';
+}
+
+export interface BindResult {
+  treeId: number;
+  treeName: string;
+  /** true=合并/复用了已有小树；false=双方都没有树，新建了合种树 */
+  merged: boolean;
+  exp: number;
+  level: number;
+  /** 合并前发起方个人树的成长值 */
+  fromExp: number;
+  /** 合并前对方个人树的成长值 */
+  partnerExp: number;
 }

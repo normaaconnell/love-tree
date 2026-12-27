@@ -1,6 +1,8 @@
 import { request } from './request';
 import type {
   ActionResult,
+  BindResult,
+  CreateTreeResult,
   EventResolveResult,
   GreenhouseItem,
   HoleAnswerResult,
@@ -32,11 +34,16 @@ export const api = {
   treeInfo(treeId: number) {
     return request<TreeInfo>({ url: `/api/tree/info?treeId=${treeId}` });
   },
-  bind(partnerId: string, treeName: string) {
-    return request<{ treeId: number; treeName: string }>({
+  /** 创建自己的个人小树 */
+  createTree(treeName: string) {
+    return request<CreateTreeResult>({ url: '/api/tree/create', method: 'POST', data: { treeName } });
+  },
+  /** 和 TA 结合：双方都有个人树时合并（成长值相加）；treeName 选填 */
+  bind(partnerId: string, treeName?: string) {
+    return request<BindResult>({
       url: '/api/tree/bind',
       method: 'POST',
-      data: { partnerId, treeName }
+      data: treeName ? { partnerId, treeName } : { partnerId }
     });
   },
   action(treeId: number, type: 'water' | 'fertilize') {

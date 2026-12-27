@@ -8,8 +8,8 @@ export class CoupleTreeEntity {
   @Column({ name: 'user_a_id', type: 'varchar', length: 64 })
   userAId: string;
 
-  @Column({ name: 'user_b_id', type: 'varchar', length: 64 })
-  userBId: string;
+  @Column({ name: 'user_b_id', type: 'varchar', length: 64, nullable: true })
+  userBId: string | null;
 
   @Column({ name: 'tree_name', type: 'varchar', length: 32, default: '我们的约定树' })
   treeName: string;

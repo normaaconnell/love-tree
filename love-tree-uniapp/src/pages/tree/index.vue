@@ -47,8 +47,14 @@
         <view class="couple-left">
           <view class="avatar-group">
             <view class="avatar-stamp stamp-me">{{ meInitial }}</view>
-            <view class="heart-dot"><image class="heart-img" :src="ART.ui.heart" mode="aspectFit" /></view>
-            <view class="avatar-stamp stamp-ta">{{ partnerInitial }}</view>
+            <template v-if="!isSolo">
+              <view class="heart-dot"><image class="heart-img" :src="ART.ui.heart" mode="aspectFit" /></view>
+              <view class="avatar-stamp stamp-ta">{{ partnerInitial }}</view>
+            </template>
+            <template v-else>
+              <view class="heart-dot heart-dashed"><text class="heart-plus">+</text></view>
+              <view class="avatar-stamp stamp-empty" @tap.stop="goBind">TA</view>
+            </template>
           </view>
           <view class="couple-meta">
             <view class="title-row">
@@ -57,7 +63,7 @@
                 <image class="rename-icon" :src="ART.ui.pen" mode="aspectFit" />
               </view>
             </view>
-            <text class="tree-sub">与 {{ info.tree.partner.nickname }} 合种第 {{ info.tree.days }} 天</text>
+            <text class="tree-sub">{{ isSolo ? `我的小树 · 独自照顾第 ${info.tree.days} 天` : `与 ${partnerName} 合种第 ${info.tree.days} 天` }}</text>
           </view>
         </view>
         <view class="theme-switch" @tap="cycleTheme">
@@ -77,9 +83,10 @@
         </view>
         <view class="progress-bottom">
           <text class="reward-hint">阶段奖励 · {{ currentStage.reward }}</text>
-          <text v-if="comboCountdown" class="combo-pill">默契窗口 {{ comboCountdown }}</text>
+          <text v-if="!isSolo && comboCountdown" class="combo-pill">默契窗口 {{ comboCountdown }}</text>
         </view>
-        <view v-if="comboCountdown && comboTip" class="combo-tip">{{ comboTip }}</view>
+        <view v-if="!isSolo && comboCountdown && comboTip" class="combo-tip">{{ comboTip }}</view>
+        <view v-if="isSolo" class="solo-tip">这是你的个人小树 · 在「合种」页和 TA 结合后，两棵小树会合并，成长值相加</view>
       </view>
     </view>
 
@@ -409,9 +416,10 @@ let clockTimer: ReturnType<typeof setInterval> | null = null;
 
 const info = computed(() => treeState.info);
 const activeEvent = computed(() => info.value?.activeEvent.type ?? 'none');
-const partnerName = computed(() => info.value?.tree.partner.nickname || 'TA');
+const isSolo = computed(() => info.value?.tree.mode === 'solo');
+const partnerName = computed(() => info.value?.tree.partner?.nickname || 'TA');
 const meInitial = computed(() => (info.value?.tree.me.nickname || '我').slice(0, 1));
-const partnerInitial = computed(() => (info.value?.tree.partner.nickname || 'TA').slice(0, 1));
+const partnerInitial = computed(() => (info.value?.tree.partner?.nickname || 'TA').slice(0, 1));
 const treeArtSrc = computed(() => treeArt(currentStage.value.level));
 const eventIcon = computed(() => ART.events[activeEvent.value] || ART.events.treehole);
 const skyOrb = computed(() => (treeState.theme === 'night' ? ART.sky.moon : ART.sky.sun));
@@ -422,11 +430,11 @@ const stockTotal = computed(() => {
   return s.peek + s.rewind + s.topic + s.plate;
 });
 
-/** 默契窗口提示：区分「我操作完等 TA」与「TA 操作完等我」 */
+/** 默契窗口提示：区分「我操作完等 TA」与「TA 操作完等我」（个人小树无默契窗口） */
 const comboTip = computed(() => {
   const t = info.value?.tree;
   const now = nowTs.value;
-  if (!t || !t.comboExpireAt || t.comboExpireAt <= now) return '';
+  if (!t || t.mode === 'solo' || !t.comboExpireAt || t.comboExpireAt <= now) return '';
   if (t.lastActorId === t.me.id) return '你已完成操作，等 TA 在 2 小时内回应即可触发默契暴击 +50';
   return 'TA 刚照顾过小树，现在浇水或施肥可触发默契暴击 +50';
 });
@@ -507,7 +515,9 @@ onUnmounted(() => {
 });
 
 onShareAppMessage(() => ({
-  title: `我正在照顾「${info.value?.tree.treeName || '我们的小树'}」，快来一起浇水，2 小时内回应有双倍默契哦～`,
+  title: isSolo.value
+    ? `我种了一棵自己的小树「${info.value?.tree.treeName || ''}」，快来和我结合，一起把它养大～`
+    : `我正在照顾「${info.value?.tree.treeName || '我们的小树'}」，快来一起浇水，2 小时内回应有双倍默契哦～`,
   path: '/pages/tree/index?treeId=' + (info.value?.tree.id || '')
 }));
 
@@ -521,7 +531,11 @@ function pad(n: number): string {
 
 function tick() {
   nowTs.value = Date.now();
-  const expire = treeState.info?.tree.comboExpireAt || 0;
+  // 自动模式下，到点（06:00 / 17:00 / 19:00）即刻跟随时间切换主题
+  syncAutoTheme(true);
+  const tree = treeState.info?.tree;
+  // 个人小树没有默契窗口
+  const expire = tree && tree.mode !== 'solo' ? tree.comboExpireAt || 0 : 0;
   const diff = expire - nowTs.value;
   if (diff <= 0) {
     comboCountdown.value = '';
@@ -531,19 +545,24 @@ function tick() {
   const m = Math.floor((diff % 3600000) / 60000);
   const s = Math.floor((diff % 60000) / 1000);
   comboCountdown.value = `${pad(h)}:${pad(m)}:${pad(s)}`;
-  // 自动模式下，到点（06:00 / 17:00 / 19:00）即刻跟随时间切换主题
-  syncAutoTheme(true);
 }
 
 function tapTree() {
   isShaking.value = true;
   const pn = partnerName.value;
-  const whispers = [
-    `${pn} 昨天偷偷来看过小树 3 次哦～`,
-    '再坚持浇几天水，就能解锁免费语音通话啦',
-    '微风吹过树叶，好像听见了 TA 的心跳声',
-    '每天一分钟，把查户口变成一起照顾小树'
-  ];
+  const whispers = isSolo.value
+    ? [
+        '我的小树又长高了一点点',
+        '和 TA 结合后，两棵小树的成长值会合并在一起',
+        '每天一分钟，把查户口变成一起照顾小树',
+        '个人小树也能浇水、施肥、换装扮哦'
+      ]
+    : [
+        `${pn} 昨天偷偷来看过小树 3 次哦～`,
+        '再坚持浇几天水，就能解锁免费语音通话啦',
+        '微风吹过树叶，好像听见了 TA 的心跳声',
+        '每天一分钟，把查户口变成一起照顾小树'
+      ];
   whisperText.value = whispers[Math.floor(Math.random() * whispers.length)];
   showWhisper.value = true;
   setTimeout(() => (isShaking.value = false), 350);
@@ -875,6 +894,23 @@ function handleH5Invite() {
   width: 22rpx;
   height: 22rpx;
 }
+.heart-dashed {
+  border-style: dashed;
+  border-color: var(--ink-mute);
+}
+.heart-plus {
+  font-size: 24rpx;
+  line-height: 1;
+  color: var(--ink-soft);
+  font-weight: 700;
+}
+.stamp-empty {
+  background: var(--paper-deep);
+  border-style: dashed;
+  border-color: var(--ink-mute);
+  color: var(--ink-mute);
+  font-size: 20rpx;
+}
 .couple-meta {
   display: flex;
   flex-direction: column;
@@ -1008,6 +1044,16 @@ function handleH5Invite() {
   color: #7a571b;
   background: var(--honey-soft);
   border: 2rpx dashed rgba(138, 100, 32, 0.45);
+  border-radius: 12rpx;
+  padding: 10rpx 14rpx;
+  line-height: 1.5;
+}
+.solo-tip {
+  margin-top: 12rpx;
+  font-size: 20rpx;
+  color: #3c5964;
+  background: var(--mist-soft);
+  border: 2rpx dashed rgba(69, 99, 110, 0.4);
   border-radius: 12rpx;
   padding: 10rpx 14rpx;
   line-height: 1.5;

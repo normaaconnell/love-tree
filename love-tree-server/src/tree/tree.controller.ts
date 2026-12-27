@@ -3,7 +3,7 @@ import { TreeService } from './tree.service';
 import { CurrentUser, Roles } from '../common/decorators';
 import { BizException } from '../common/biz.exception';
 import {
-  ActionDto, BindDto, EventResolveDto, EventTriggerDto, HoleAnswerDto, HoleQuestionDto, RenameTreeDto, TreeIdDto
+  ActionDto, BindDto, CreateTreeDto, EventResolveDto, EventTriggerDto, HoleAnswerDto, HoleQuestionDto, RenameTreeDto, TreeIdDto
 } from '../dto';
 
 function parseTreeId(raw: any): number {
@@ -24,6 +24,11 @@ export class TreeController {
   @Get('list')
   list(@CurrentUser() user: { id: string }) {
     return this.tree.listTrees(user.id);
+  }
+
+  @Post('create')
+  create(@CurrentUser() user: { id: string }, @Body() dto: CreateTreeDto) {
+    return this.tree.createSolo(user.id, dto.treeName);
   }
 
   @Post('bind')

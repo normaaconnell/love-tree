@@ -13,37 +13,61 @@
         <text class="notice-text">当前登录：{{ treeState.user ? treeState.user.nickname : '' }}（{{ treeState.user ? treeState.user.id : '' }}）</text>
       </view>
 
-      <view class="section-title"><text class="p-title">合种中的小树</text><view class="rule"></view></view>
-      <view v-if="treeState.treeList.length === 0" class="empty-card paper-card">
-        <image class="empty-art" :src="ART.trees[0]" mode="aspectFit" />
-        <text class="empty-text">还没有合种中的小树，在下面邀请 TA 一起种一棵吧</text>
-      </view>
-
-      <view v-for="t in treeState.treeList" :key="t.treeId" class="tree-card paper-card">
-        <view class="tree-card-top" @tap="enterTree(t.treeId)">
+      <view class="section-title"><text class="p-title">我的小树</text><view class="rule"></view></view>
+      <view v-if="soloTree" class="tree-card paper-card">
+        <view class="tree-card-top" @tap="enterTree(soloTree.treeId)">
           <view class="tree-tile">
-            <image class="tree-mini" :src="treeArt(t.level)" mode="aspectFit" />
+            <image class="tree-mini" :src="treeArt(soloTree.level)" mode="aspectFit" />
           </view>
           <view class="tree-meta">
-            <text class="tree-name p-title">{{ t.treeName }}</text>
-            <text class="tree-sub">与 {{ t.partnerName }} 合种第 {{ t.days }} 天 · Lv.{{ t.level }} {{ t.levelName }}</text>
+            <view class="tree-name-row">
+              <text class="tree-name p-title">{{ soloTree.treeName }}</text>
+              <text class="mode-tag">个人</text>
+            </view>
+            <text class="tree-sub">个人小树 · 第 {{ soloTree.days }} 天 · Lv.{{ soloTree.level }} {{ soloTree.levelName }}</text>
           </view>
-          <text class="tree-exp">{{ t.exp }}/3500</text>
+          <text class="tree-exp">{{ soloTree.exp }}/3500</text>
         </view>
         <view class="tree-actions">
-          <button class="btn-enter" @tap="enterTree(t.treeId)">进入小树</button>
-          <button class="btn-ghost" @tap="onTransplant(t)">移栽到温室</button>
+          <button class="btn-enter" @tap="enterTree(soloTree.treeId)">照顾我的小树</button>
+          <button class="btn-ghost" @tap="onTransplant(soloTree)">移栽到温室</button>
         </view>
       </view>
+      <view v-else class="form-card paper-card">
+        <text class="label">给自己种一棵小树</text>
+        <input class="p-input field-gap" v-model="soloName" placeholder="2-12 个字，如：小北的树" maxlength="12" />
+        <button class="btn-bind" :disabled="creating" @tap="onCreateSolo">{{ creating ? '种树中...' : '种下我的小树' }}</button>
+        <text class="hint">每人同时最多一棵个人小树，可以浇水、施肥、换装扮；和 TA 结合后，两棵小树的成长值会合并在一起</text>
+      </view>
 
-      <view class="section-title"><text class="p-title">发起新的合种</text><view class="rule"></view></view>
+      <template v-if="coupleTrees.length > 0">
+        <view class="section-title"><text class="p-title">合种中的小树</text><view class="rule"></view></view>
+        <view v-for="t in coupleTrees" :key="t.treeId" class="tree-card paper-card">
+          <view class="tree-card-top" @tap="enterTree(t.treeId)">
+            <view class="tree-tile">
+              <image class="tree-mini" :src="treeArt(t.level)" mode="aspectFit" />
+            </view>
+            <view class="tree-meta">
+              <text class="tree-name p-title">{{ t.treeName }}</text>
+              <text class="tree-sub">与 {{ t.partnerName }} 合种第 {{ t.days }} 天 · Lv.{{ t.level }} {{ t.levelName }}</text>
+            </view>
+            <text class="tree-exp">{{ t.exp }}/3500</text>
+          </view>
+          <view class="tree-actions">
+            <button class="btn-enter" @tap="enterTree(t.treeId)">进入小树</button>
+            <button class="btn-ghost" @tap="onTransplant(t)">移栽到温室</button>
+          </view>
+        </view>
+      </template>
+
+      <view class="section-title"><text class="p-title">和 TA 结合</text><view class="rule"></view></view>
       <view class="form-card paper-card">
         <text class="label">TA 的用户 ID</text>
         <input class="p-input field-gap" v-model="partnerId" placeholder="如 user_B" maxlength="64" />
-        <text class="label">给小树起个名字</text>
-        <input class="p-input field-gap" v-model="treeName" placeholder="2-12 个字，如：星河小屋" maxlength="12" />
-        <button class="btn-bind" :disabled="binding" @tap="onBind">{{ binding ? '种树中...' : '一起种下这棵树' }}</button>
-        <text class="hint">每人同时最多合种 {{ maxActive }} 棵树；对方需要先登录过小树，且双方均已完成实名认证</text>
+        <text class="label">小树名字（选填）</text>
+        <input class="p-input field-gap" v-model="treeName" placeholder="新建或单方小树时生效；双方都有树时保留发起方树名" maxlength="12" />
+        <button class="btn-bind" :disabled="binding" @tap="onBind">{{ binding ? '结合中...' : '和 TA 结合' }}</button>
+        <text class="hint">双方都有自己的小树 → 合成一棵，成长值相加；只有一方有小树 → 直接共用并保留成长值；都没有 → 按上面的名字种下新树。每人同时最多照顾 {{ maxActive }} 棵小树，对方需先登录过且已实名。</text>
       </view>
 
       <view class="greenhouse-entry paper-card" @tap="goGreenhouse">
@@ -70,6 +94,7 @@ import {
   initAuth,
   loadTreeList,
   bindTree,
+  createSoloTree,
   transplantTree,
   logout,
   toast
@@ -79,10 +104,14 @@ import type { TreeListItem } from '../../api/types';
 
 const partnerId = ref('');
 const treeName = ref('');
+const soloName = ref('我的小树');
 const binding = ref(false);
+const creating = ref(false);
 const maxActive = 2;
 
 const nameInitial = computed(() => (treeState.user?.nickname || '我').slice(0, 1));
+const soloTree = computed(() => treeState.treeList.find((t) => t.mode === 'solo') || null);
+const coupleTrees = computed(() => treeState.treeList.filter((t) => t.mode === 'couple'));
 
 onShow(() => {
   if (!initAuth()) {
@@ -115,21 +144,40 @@ function onTransplant(t: TreeListItem) {
   });
 }
 
+async function onCreateSolo() {
+  if (creating.value) return;
+  const name = soloName.value.trim();
+  if (name.length < 2 || name.length > 12) {
+    toast('给小树起个名字吧（2-12 个字）');
+    return;
+  }
+  creating.value = true;
+  try {
+    const treeId = await createSoloTree(name);
+    if (treeId) {
+      uni.reLaunch({ url: '/pages/tree/index?treeId=' + treeId });
+    }
+  } finally {
+    creating.value = false;
+  }
+}
+
 async function onBind() {
   if (binding.value) return;
   if (!partnerId.value.trim()) {
     toast('请输入 TA 的用户 ID');
     return;
   }
-  if (!treeName.value.trim()) {
-    toast('给小树起个名字吧（2-12 个字）');
+  const name = treeName.value.trim();
+  if (name && (name.length < 2 || name.length > 12)) {
+    toast('小树名字需要 2-12 个字，或留空');
     return;
   }
   binding.value = true;
   try {
-    const treeId = await bindTree(partnerId.value, treeName.value);
-    if (treeId) {
-      uni.reLaunch({ url: '/pages/tree/index?treeId=' + treeId });
+    const res = await bindTree(partnerId.value, name || undefined);
+    if (res) {
+      uni.reLaunch({ url: '/pages/tree/index?treeId=' + res.treeId });
     }
   } finally {
     binding.value = false;
@@ -278,8 +326,24 @@ function onLogout() {
   flex-direction: column;
   min-width: 0;
 }
+.tree-name-row {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  min-width: 0;
+}
 .tree-name {
   font-size: 30rpx;
+}
+.mode-tag {
+  flex-shrink: 0;
+  font-size: 18rpx;
+  font-weight: 600;
+  color: var(--moss-deep);
+  background: var(--moss-soft);
+  border: 2rpx solid rgba(62, 44, 35, 0.16);
+  border-radius: 8rpx;
+  padding: 2rpx 10rpx;
 }
 .tree-sub {
   font-size: 22rpx;
