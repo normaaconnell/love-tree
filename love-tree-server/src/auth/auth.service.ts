@@ -37,10 +37,8 @@ export class AuthService {
       let nick = (nickname || '').trim();
       if (nick && hasSensitiveWord(nick)) throw new BizException('昵称包含违规词，请换一个');
       if (nick.length > 16) nick = nick.slice(0, 16);
-      // 自动昵称去掉常见前缀，避免出现「用户__ccc」这种双下划线
-      const shortName = uid.replace(/^(user_|wx_)/i, '').slice(0, 6) || '新朋友';
       user = await this.users.save(
-        this.users.create({ id: uid, nickname: nick || `用户_${shortName}`, isVerified: true })
+        this.users.create({ id: uid, nickname: nick || `用户_${uid.slice(-4)}`, isVerified: true })
       );
     }
     return { token: signToken(user.id, 'user'), user: this.toPublic(user) };

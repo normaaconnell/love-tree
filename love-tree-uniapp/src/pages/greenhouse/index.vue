@@ -96,6 +96,7 @@ function goBack() {
   flex: 1;
   padding: 10rpx 28rpx 60rpx;
   height: calc(100vh - 164rpx);
+  height: calc(100dvh - 164rpx);
 }
 .intro {
   display: flex;

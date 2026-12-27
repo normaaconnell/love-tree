@@ -715,11 +715,13 @@ async function cycleDebugEvent() {
 <style scoped>
 .scene {
   position: relative;
-  min-height: 100vh;
-  padding: 76rpx 28rpx 36rpx;
+  /* 用动态视口高度（dvh）贴合浏览器可视区：移动端 Chrome/Edge 底部工具栏出现时，100vh 会大于真实可见高度导致 dock 被遮 */
+  height: 100vh;
+  height: 100dvh;
+  padding: 76rpx 28rpx 28rpx;
+  padding-bottom: calc(28rpx + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   overflow: hidden;
   background-color: var(--paper);
   transition: background-color 0.4s ease;
@@ -810,6 +812,7 @@ async function cycleDebugEvent() {
   display: flex;
   flex-direction: column;
   gap: 18rpx;
+  flex-shrink: 0;
 }
 .couple-bar {
   display: flex;
@@ -1012,6 +1015,7 @@ async function cycleDebugEvent() {
 .stage-center {
   position: relative;
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1116,8 +1120,11 @@ async function cycleDebugEvent() {
   transform: scale(1.05) rotate(2deg);
 }
 .tree-art {
+  /* 短视口自动缩小，保证顶部卡片与底部 dock 始终完整可见 */
   width: 520rpx;
   height: 520rpx;
+  width: clamp(300rpx, 33dvh, 520rpx);
+  height: clamp(300rpx, 33dvh, 520rpx);
   display: block;
 }
 .umbrella-shield {
@@ -1205,6 +1212,7 @@ async function cycleDebugEvent() {
 .bottom-dock {
   position: relative;
   z-index: 15;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1770,6 +1778,57 @@ async function cycleDebugEvent() {
   100% {
     transform: translateY(-82vh) rotate(405deg) scale(0.7);
     opacity: 0;
+  }
+}
+
+/* ---------- 短视口压缩（移动端浏览器工具栏可见 / 小屏手机） ---------- */
+@media (max-height: 740px) {
+  .scene {
+    padding-top: 48rpx;
+  }
+  .top-section {
+    gap: 12rpx;
+  }
+  .couple-bar {
+    padding: 14rpx 20rpx;
+  }
+  .progress-box {
+    padding: 14rpx 20rpx 16rpx;
+  }
+  .event-bubble {
+    margin-bottom: 10rpx;
+  }
+  .combo-tip {
+    margin-top: 8rpx;
+  }
+  .rewind-chip {
+    margin-top: 8rpx;
+  }
+}
+@media (max-height: 620px) {
+  .scene {
+    padding-top: 28rpx;
+  }
+  .progress-bottom {
+    margin-top: 8rpx;
+  }
+  .combo-tip {
+    padding: 8rpx 12rpx;
+  }
+  .side-tools {
+    top: 40%;
+    gap: 10rpx;
+  }
+  .side-btn {
+    width: 78rpx;
+    height: 78rpx;
+  }
+  .dock-tile {
+    width: 72rpx;
+    height: 72rpx;
+  }
+  .cta-invite {
+    height: 72rpx;
   }
 }
 

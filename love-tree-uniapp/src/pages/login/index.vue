@@ -40,7 +40,6 @@
           <view class="divider"><text>或使用自定义用户 ID</text></view>
           <input class="p-input field-gap" v-model="userId" placeholder="输入用户 ID，如 user_C" maxlength="32" />
           <input class="p-input field-gap" v-model="nickname" placeholder="昵称（选填，仅新用户生效）" maxlength="16" />
-          <text class="id-hint">ID 必须与对方发起合种时填写的完全一致（区分 user_ 前缀，如对方填的是 ccc 就不要输成 user_ccc）</text>
           <button class="login-btn" :disabled="busy" @tap="onCustomLogin">
             {{ busy ? '进入中...' : '进入小树' }}
           </button>
@@ -114,7 +113,9 @@ onLoad(() => {
 .login-scene {
   position: relative;
   min-height: 100vh;
+  min-height: 100dvh;
   padding: 56rpx 36rpx 60rpx;
+  padding-bottom: calc(60rpx + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -319,13 +320,6 @@ onLoad(() => {
 }
 .field-gap {
   margin-bottom: 16rpx;
-}
-.id-hint {
-  display: block;
-  margin: -6rpx 4rpx 18rpx;
-  font-size: 20rpx;
-  line-height: 1.5;
-  color: var(--ink-mute);
 }
 .login-btn {
   margin-top: 8rpx;
