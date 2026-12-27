@@ -417,9 +417,11 @@ async function main() {
   await fail('非本人操作他人个人树返回 403', 'POST', '/tree/action', { token: E, body: { treeId: treeD, type: 'water' } }, 403);
 
   const dWater = await ok('D 给个人小树浇水 +30（不暴击）', 'POST', '/tree/action', { token: D, body: { treeId: treeD, type: 'water' } });
-  assert('exp 0→30，isCrit=false，comboExpireAt=null', dWater.exp === 30 && dWater.isCrit === false && dWater.comboExpireAt === null, dWater);
+  assert('exp 0→30，仍为 Lv.1 种子，isCrit=false，comboExpireAt=null', dWater.exp === 30 && dWater.isCrit === false && dWater.comboExpireAt === null && dWater.level === 1 && dWater.levelName === '种子', dWater);
   const dFert = await ok('D 给个人小树施肥 +20（仍不暴击）', 'POST', '/tree/action', { token: D, body: { treeId: treeD, type: 'fertilize' } });
-  assert('exp 30→50，没产生默契窗口', dFert.exp === 50 && dFert.isCrit === false && dFert.comboExpireAt === null, dFert);
+  assert('exp 30→50，没产生默契窗口，且当日即发芽（leveledUp → Lv.2 发芽）', dFert.exp === 50 && dFert.isCrit === false && dFert.comboExpireAt === null && dFert.leveledUp === true && dFert.level === 2 && dFert.levelName === '发芽', dFert);
+  const infoDSeed = await ok('D 当日再看个人树已进入 Lv.2 发芽', 'GET', `/tree/info?treeId=${treeD}`, { token: D });
+  assert('种子到发芽当天完成：stage=Lv.2 发芽，进度 0%', infoDSeed.stage.level === 2 && infoDSeed.stage.name === '发芽' && infoDSeed.stage.progress === 0, infoDSeed.stage);
   await fail('D 今日次数已用完', 'POST', '/tree/action', { token: D, body: { treeId: treeD, type: 'water' } }, 400);
 
   await fail('管理端给个人树触发树洞问答返回 400', 'POST', `/admin/trees/${treeD}/trigger-event`, { token: adminToken, body: { eventType: 'treehole' } }, 400);

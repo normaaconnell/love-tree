@@ -8,8 +8,8 @@ export interface TreeStage {
 
 /** 成长阶段（与后端 love-tree-server/src/config.ts 保持一致） */
 export const STAGES: TreeStage[] = [
-  { level: 1, name: '种子', minExp: 0, maxExp: 100, reward: '当日发芽' },
-  { level: 2, name: '发芽', minExp: 100, maxExp: 400, reward: '解锁树洞问答' },
+  { level: 1, name: '种子', minExp: 0, maxExp: 50, reward: '当日发芽' },
+  { level: 2, name: '发芽', minExp: 50, maxExp: 400, reward: '解锁树洞问答' },
   { level: 3, name: '幼苗', minExp: 400, maxExp: 1000, reward: '专属聊天气泡' },
   { level: 4, name: '开花', minExp: 1000, maxExp: 2000, reward: '免费语音30分钟' },
   { level: 5, name: '结果', minExp: 2000, maxExp: 3500, reward: '兑换双人咖啡券' }
