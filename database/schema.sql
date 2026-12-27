@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
   points_today INT NOT NULL DEFAULT 0,
   points_date DATE DEFAULT NULL,
   points_heartbeat_at TIMESTAMPTZ DEFAULT NULL,
-  points_carry_seconds INT NOT NULL DEFAULT 0,
+  points_progress INT NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

@@ -11,7 +11,8 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS points INT NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS points_today INT NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS points_date DATE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS points_heartbeat_at TIMESTAMPTZ;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS points_carry_seconds INT NOT NULL DEFAULT 0;
+-- 积分进度单位（1 积分 = 600 单位：在线 100ms +1 单位，离线 1s +1 单位）
+ALTER TABLE users ADD COLUMN IF NOT EXISTS points_progress INT NOT NULL DEFAULT 0;
 
 UPDATE shop_orders o SET item_snapshot = jsonb_build_object(
   'id', i.id, 'name', i.name, 'category', i.category,

@@ -13,7 +13,7 @@ import { LockService } from '../common/lock.service';
 import { validateTreeName } from '../common/sensitive';
 import {
   CONFIG, RULES, STAGES, ITEMS, MAX_EXP, EFFECT_VISIBLE_MS, MAX_ACTIVE_TREES_PER_USER,
-  levelForExp, stageOfExp, todayStr, toDate
+  levelForExp, stageOfExp, todayStr, toDate, splitMsByLocalDay
 } from '../config';
 
 @Injectable()
@@ -486,6 +486,7 @@ export class TreeService {
       todayEarned: sameDay ? user?.pointsToday ?? 0 : 0,
       dailyCap: RULES.pointsDailyCap,
       ratePerMinute: RULES.pointsPerMinute,
+      offlineRate: RULES.pointsOfflineRate,
       costs: { water: RULES.pointsWaterCost, fertilize: RULES.pointsFertilizeCost }
     };
   }
@@ -497,57 +498,83 @@ export class TreeService {
   }
 
   /**
-   * 在线心跳：服务端按「上次心跳 → 本次心跳」的真实间隔累计在线时长（不信任前端上报的秒数）。
-   * - 间隔在 [Min, Window] 内才计入，超时视为离线/后台挂起，不计分；
-   * - 累计满 60 秒折算 pointsPerMinute 积分，不足 60 秒结余到下次；
-   * - 每人每日最多累计 pointsDailyCap 积分。
+   * 在线心跳 / 离线收益结算：服务端按「上次心跳 → 本次心跳」的真实间隔累计积分（不信任前端上报）。
+   * - 间隔 ≤ 75 秒：按在线速率计，每 100ms +1 进度单位（60 秒 = 1 积分）；
+   * - 间隔 > 75 秒：按离线速率计，每 1000ms +1 进度单位（600 秒 = 1 积分，即在线速率的 0.1 倍）；
+   * - 间隔 < 5 秒：视为重复请求，忽略；
+   * - 跨自然日按天拆分，每天独立受 pointsDailyCap（40 积分）上限约束，超出的部分作废；
+   * - 角度：1 积分 = pointsUnitsPerPoint（600）进度单位，余数结转到下次。
    */
   async heartbeatPoints(userId: string) {
     return this.lock.run({ users: [userId] }, async () => {
       const user = await this.users.findOne({ where: { id: userId } });
       if (!user) throw new BizException('用户不存在', 404);
 
-      const today = todayStr();
-      if (user.pointsDate !== today) {
-        user.pointsDate = today;
-        user.pointsToday = 0;
-        user.pointsCarrySeconds = 0;
-      }
-
       const now = Date.now();
+      const today = todayStr();
+      const prevDate = user.pointsDate;
+      const prevToday = user.pointsToday || 0;
       const last = toDate(user.pointsHeartbeatAt);
+      const cap = RULES.pointsDailyCap;
+
       let gained = 0;
+      let gainedToday = 0;
       let capped = false;
+      let offline = false;
+      let progress = user.pointsProgress || 0;
 
       if (last) {
-        const elapsed = now - last.getTime();
-        if (elapsed >= RULES.pointsHeartbeatMinMs && elapsed <= RULES.pointsHeartbeatWindowMs) {
-          const totalSec = (user.pointsCarrySeconds || 0) + Math.floor(elapsed / 1000);
-          const rawPoints = Math.floor(totalSec / 60) * RULES.pointsPerMinute;
-          const room = Math.max(0, RULES.pointsDailyCap - (user.pointsToday || 0));
-          if (room <= 0) {
-            capped = true;
-            user.pointsCarrySeconds = 0;
-          } else {
-            gained = Math.min(rawPoints, room);
-            user.pointsCarrySeconds = gained === rawPoints ? totalSec % 60 : 0;
-            if (rawPoints > gained) capped = true;
-            user.pointsToday = (user.pointsToday || 0) + gained;
-            user.points = (user.points || 0) + gained;
+        const elapsedMs = now - last.getTime();
+        if (elapsedMs >= RULES.pointsHeartbeatMinMs) {
+          offline = elapsedMs > RULES.pointsHeartbeatWindowMs;
+          const unitMs = offline ? RULES.pointsOfflineUnitMs : RULES.pointsOnlineUnitMs;
+          let usedToday = prevDate === today ? prevToday : 0;
+
+          for (const seg of splitMsByLocalDay(last.getTime(), now)) {
+            const isToday = seg.date === today;
+            const room = isToday
+              ? Math.max(0, cap - usedToday)
+              : seg.date === prevDate
+              ? Math.max(0, cap - prevToday)
+              : cap;
+            const units = Math.floor(seg.ms / unitMs);
+            if (units <= 0) continue;
+
+            const total = progress + units;
+            const rawPoints = Math.floor(total / RULES.pointsUnitsPerPoint);
+            progress = total % RULES.pointsUnitsPerPoint;
+            const award = Math.min(rawPoints, room);
+            gained += award;
+            if (isToday) {
+              gainedToday += award;
+              usedToday += award;
+              if (rawPoints > award) capped = true;
+            }
+            // 历史日期超出当日上限的部分直接作废（不占今日上限）
           }
         }
       }
-      if ((user.pointsToday || 0) >= RULES.pointsDailyCap) capped = true;
 
+      if (prevDate !== today) {
+        user.pointsDate = today;
+        user.pointsToday = Math.min(cap, gainedToday);
+      } else {
+        user.pointsToday = Math.min(cap, prevToday + gainedToday);
+      }
+      if (user.pointsToday >= cap) capped = true;
+      user.pointsProgress = progress;
+      user.points = (user.points || 0) + gained;
       user.pointsHeartbeatAt = new Date(now);
       await this.users.save(user);
 
+      const remaining = RULES.pointsUnitsPerPoint - progress;
       return {
         ...this.pointsView(user, today),
         gained,
+        offline,
         capped,
         nextHeartbeatMs: RULES.pointsHeartbeatIntervalMs,
-        nextPointInSeconds: capped ? 0 : 60 - (user.pointsCarrySeconds || 0)
+        nextPointInSeconds: capped ? 0 : Math.max(1, Math.ceil(remaining / (1000 / RULES.pointsOnlineUnitMs)))
       };
     });
   }

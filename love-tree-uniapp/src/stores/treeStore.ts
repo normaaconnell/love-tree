@@ -219,6 +219,7 @@ function resetTreeSession() {
 export function logout() {
   resetTreeSession();
   stopHeartbeat();
+  pendingPointsTip = '';
   treeState.token = '';
   treeState.user = null;
   uni.removeStorageSync(TOKEN_KEY);
@@ -286,12 +287,15 @@ export function stopPolling() {
 const HEARTBEAT_MS = 30 * 1000;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let heartbeatBusy = false;
+/** 树数据尚未加载时先暂存积分到账提示，进入主场景后补播 */
+let pendingPointsTip = '';
 
 function applyPoints(res: {
   balance: number;
   todayEarned: number;
   dailyCap: number;
   ratePerMinute: number;
+  offlineRate?: number;
   costs: { water: number; fertilize: number };
   nextPointInSeconds?: number;
 }) {
@@ -301,6 +305,7 @@ function applyPoints(res: {
   p.todayEarned = res.todayEarned;
   p.dailyCap = res.dailyCap;
   p.ratePerMinute = res.ratePerMinute;
+  if (res.offlineRate !== undefined) p.offlineRate = res.offlineRate;
   p.costs = res.costs;
   if (res.nextPointInSeconds !== undefined) p.nextPointInSeconds = res.nextPointInSeconds;
 }
@@ -315,7 +320,11 @@ export async function heartbeatPoints() {
   try {
     const res = await api.pointsHeartbeat();
     applyPoints(res);
-    if (res.gained > 0) pushFloatTip(`在线积分 +${res.gained}`);
+    if (res.gained > 0) {
+      const tip = res.offline ? `离线积分 +${res.gained}` : `在线积分 +${res.gained}`;
+      if (treeState.info) pushFloatTip(tip);
+      else pendingPointsTip = tip;
+    }
   } catch {
     /* 心跳失败不打扰用户，下一轮重试 */
   } finally {
@@ -368,6 +377,10 @@ export async function loadInfo(treeId?: number, opts: { trackEffects?: boolean; 
   treeState.treeId = info.tree.id;
   treeState.info = info;
   uni.setStorageSync(TREE_KEY, info.tree.id);
+  if (pendingPointsTip) {
+    pushFloatTip(pendingPointsTip);
+    pendingPointsTip = '';
+  }
   handleEffects(info, !!opts.trackEffects);
   return info;
 }

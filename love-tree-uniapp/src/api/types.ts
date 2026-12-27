@@ -71,6 +71,8 @@ export interface PointsInfo {
   todayEarned: number;
   dailyCap: number;
   ratePerMinute: number;
+  /** 离线速率（每分钟积分，为在线的 0.1 倍） */
+  offlineRate: number;
   costs: { water: number; fertilize: number };
   /** 距离下一积分还需在线的秒数（心跳返回） */
   nextPointInSeconds?: number;
@@ -78,6 +80,8 @@ export interface PointsInfo {
 
 export interface PointsHeartbeatResult extends PointsInfo {
   gained: number;
+  /** 本次是否按离线速率结算（间隔超过在线窗口） */
+  offline: boolean;
   capped: boolean;
   nextHeartbeatMs: number;
   nextPointInSeconds: number;

@@ -29,9 +29,9 @@ export class UserEntity {
   @Column({ name: 'points_heartbeat_at', type: 'timestamptz', nullable: true })
   pointsHeartbeatAt: Date | null;
 
-  /** 不足 1 分钟的秒数结余，累计满 60 秒折算 1 积分 */
-  @Column({ name: 'points_carry_seconds', type: 'int', default: 0 })
-  pointsCarrySeconds: number;
+  /** 积分进度（不足 1 积分的部分）：1 积分 = 600 单位，在线 1 秒 +10，离线 1 秒 +1 */
+  @Column({ name: 'points_progress', type: 'int', default: 0 })
+  pointsProgress: number;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

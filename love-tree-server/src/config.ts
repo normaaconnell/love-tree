@@ -47,13 +47,18 @@ export const RULES = {
   comboExp: 50,
   comboWindowMs: 2 * 60 * 60 * 1000,
   eventExp: 60,
-  /** 在线积分：在线每分钟 +1 积分，每人每日最多累计 40 积分 */
+  /** 在线积分：在线每分钟 +1 积分，离线每分钟 +0.1 积分，每人每日最多累计 40 积分 */
   pointsPerMinute: 1,
+  pointsOfflineRate: 0.1,
   pointsDailyCap: 40,
+  /** 积分进度单位：1 积分 = 600 单位；在线每 100ms +1 单位（60 秒/积分），离线每 1000ms +1 单位（600 秒/积分） */
+  pointsUnitsPerPoint: 600,
+  pointsOnlineUnitMs: 100,
+  pointsOfflineUnitMs: 1000,
   /** 免费次数用完后，额外浇水 / 施肥消耗的积分 */
   pointsWaterCost: 10,
   pointsFertilizeCost: 6,
-  /** 前端心跳间隔；相邻心跳间隔在 [Min, Window] 内才计入在线时长，超时视为离线 */
+  /** 前端心跳间隔；相邻心跳间隔 ≤ 75 秒按在线速率计，超过按离线速率计，< 5 秒视为重复请求忽略 */
   pointsHeartbeatIntervalMs: 30 * 1000,
   pointsHeartbeatMinMs: 5 * 1000,
   pointsHeartbeatWindowMs: 75 * 1000
@@ -104,6 +109,23 @@ export function todayStr(d: Date = new Date()): string {
 export function startOfToday(): Date {
   const n = new Date();
   return new Date(n.getFullYear(), n.getMonth(), n.getDate(), 0, 0, 0, 0);
+}
+
+/** 把 [fromMs, toMs) 按本地自然日拆分，返回每天的毫秒数（离线积分按日封顶用） */
+export function splitMsByLocalDay(fromMs: number, toMs: number): Array<{ date: string; ms: number }> {
+  const out: Array<{ date: string; ms: number }> = [];
+  let cursor = fromMs;
+  while (cursor < toMs) {
+    const d = new Date(cursor);
+    const nextMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+    const end = Math.min(toMs, nextMidnight);
+    const date = todayStr(d);
+    const last = out[out.length - 1];
+    if (last && last.date === date) last.ms += end - cursor;
+    else out.push({ date, ms: end - cursor });
+    cursor = end;
+  }
+  return out;
 }
 
 export function toDate(v: Date | string | null | undefined): Date | null {
