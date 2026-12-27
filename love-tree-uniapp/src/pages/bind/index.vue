@@ -8,15 +8,19 @@
     </view>
 
     <scroll-view scroll-y class="content">
-      <view class="notice paper-card">
+      <view class="notice paper-card" @tap="copyMyId">
         <view class="notice-stamp">{{ nameInitial }}</view>
-        <text class="notice-text">当前登录：{{ treeState.user ? treeState.user.nickname : '' }}（{{ treeState.user ? treeState.user.id : '' }}）</text>
+        <view class="notice-body">
+          <text class="notice-text">当前登录：{{ treeState.user ? treeState.user.nickname : '' }}（{{ myId }}）</text>
+          <text class="notice-tip">点此复制账号 ID，发给 TA 绑定用</text>
+        </view>
       </view>
 
       <view class="section-title"><text class="p-title">合种中的小树</text><view class="rule"></view></view>
       <view v-if="treeState.treeList.length === 0" class="empty-card paper-card">
         <image class="empty-art" :src="ART.trees[0]" mode="aspectFit" />
-        <text class="empty-text">还没有合种中的小树，在下面邀请 TA 一起种一棵吧</text>
+        <text class="empty-text">当前账号「{{ myId }}」还没有合种中的小树</text>
+        <text class="empty-sub">如果 TA 已经发起绑定，请确认 TA 填写的你的 ID 与上面这个完全一致（比如是 ccc 而不是 user_ccc）；也可以把左侧账号发给 TA 重新绑定</text>
       </view>
 
       <view v-for="t in treeState.treeList" :key="t.treeId" class="tree-card paper-card">
@@ -38,8 +42,8 @@
 
       <view class="section-title"><text class="p-title">发起新的合种</text><view class="rule"></view></view>
       <view class="form-card paper-card">
-        <text class="label">TA 的用户 ID</text>
-        <input class="p-input field-gap" v-model="partnerId" placeholder="如 user_B" maxlength="64" />
+        <text class="label">TA 的用户 ID（须与 TA 登录时的 ID 完全一致）</text>
+        <input class="p-input field-gap" v-model="partnerId" placeholder="如 user_B 或 ccc，不要多填前缀" maxlength="64" />
         <text class="label">给小树起个名字</text>
         <input class="p-input field-gap" v-model="treeName" placeholder="2-12 个字，如：星河小屋" maxlength="12" />
         <button class="btn-bind" :disabled="binding" @tap="onBind">{{ binding ? '种树中...' : '一起种下这棵树' }}</button>
@@ -83,6 +87,15 @@ const binding = ref(false);
 const maxActive = 2;
 
 const nameInitial = computed(() => (treeState.user?.nickname || '我').slice(0, 1));
+const myId = computed(() => treeState.user?.id || '');
+
+function copyMyId() {
+  if (!myId.value) return;
+  uni.setClipboardData({
+    data: myId.value,
+    success: () => toast('已复制账号 ID：' + myId.value)
+  });
+}
 
 onShow(() => {
   if (!initAuth()) {
@@ -213,9 +226,21 @@ function onLogout() {
   color: var(--ink);
   flex-shrink: 0;
 }
+.notice-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4rpx;
+}
 .notice-text {
   font-size: 24rpx;
-  color: var(--ink-soft);
+  color: var(--ink);
+  font-weight: 600;
+}
+.notice-tip {
+  font-size: 20rpx;
+  color: var(--ink-mute);
 }
 .section-title {
   display: flex;
@@ -244,8 +269,16 @@ function onLogout() {
 }
 .empty-text {
   font-size: 26rpx;
-  color: var(--ink-soft);
+  color: var(--ink);
+  font-weight: 600;
   text-align: center;
+}
+.empty-sub {
+  font-size: 22rpx;
+  color: var(--ink-mute);
+  text-align: center;
+  line-height: 1.6;
+  padding: 0 12rpx;
 }
 .tree-card {
   padding: 22rpx;
