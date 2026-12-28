@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv } from 'vite';
 import { resolve } from 'path';
+import { treeLayers } from './build/treeLayers';
 import uni from '@dcloudio/vite-plugin-uni';
 
 // 本机开发代理跟随后端 .env 中的端口，仍可通过 VITE_API_PROXY 单独覆盖。
@@ -7,6 +8,7 @@ const apiPort = loadEnv('development', '../love-tree-server', 'PORT').PORT || '3
 
 export default defineConfig({
   plugins: [uni()],
+  define: { __TREE_LAYERS__: JSON.stringify(treeLayers()) },
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src')

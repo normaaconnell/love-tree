@@ -540,6 +540,7 @@ export async function doDailyAction(type: 'water' | 'fertilize') {
       setTimeout(() => toast(`小树升级到 Lv.${res.level} ${res.levelName}`), 500);
     }
     await loadInfo(treeState.treeId, { trackEffects: true });
+    return res;
   } catch (e: any) {
     toast(errText(e));
   } finally {

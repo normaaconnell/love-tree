@@ -126,13 +126,14 @@
         <text>{{ whisperText }}</text>
       </view>
 
-      <view class="island-wrap" :class="{ shake: isShaking }" @tap="tapTree">
+      <view class="island-wrap" @tap="tapTree">
         <view v-if="info.stock.umbrella > 0" class="umbrella-shield">
           <image class="shield-icon" :src="ART.items.umbrella" mode="aspectFit" />
           <text class="umbrella-count">防雨棚 ×{{ info.stock.umbrella }}</text>
         </view>
 
-        <image class="tree-art" :src="treeArtSrc" mode="aspectFit" />
+        <LivingTree :key="info.tree.id" :level="currentStage.level" :theme="treeState.theme"
+          :rain="activeEvent === 'rainstorm'" :cue="cue" :visible="visible" />
       </view>
 
       <!-- 回溯露快捷条 -->
@@ -164,7 +165,7 @@
 
     <!-- 3. 底部操作栏 -->
     <view class="paper-card bottom-dock">
-      <view class="dock-btn" :class="{ disabled: !canAct('water') }" @tap="doDailyAction('water')">
+      <view class="dock-btn" :class="{ disabled: !canAct('water') }" @tap="care('water')">
         <view class="dock-tile tile-mist">
           <image class="dock-icon" :src="ART.ui.water" mode="aspectFit" />
           <text v-if="info.daily.waterLeft > 0" class="count-badge">{{ info.daily.waterLeft }}</text>
@@ -173,7 +174,7 @@
         <text class="dock-label">浇水</text>
       </view>
 
-      <view class="dock-btn" :class="{ disabled: !canAct('fertilize') }" @tap="doDailyAction('fertilize')">
+      <view class="dock-btn" :class="{ disabled: !canAct('fertilize') }" @tap="care('fertilize')">
         <view class="dock-tile tile-moss">
           <image class="dock-icon" :src="ART.ui.leaf" mode="aspectFit" />
           <text v-if="info.daily.fertilizeLeft > 0" class="count-badge">{{ info.daily.fertilizeLeft }}</text>
@@ -403,7 +404,8 @@ import {
 } from '../../stores/treeStore';
 import { PlatformAdapter } from '../../utils/platformAdapter';
 import { formatTime } from '../../utils/format';
-import { ART, treeArt, itemArt } from '../../config/art';
+import LivingTree from '../../components/LivingTree.vue';
+import { ART, itemArt } from '../../config/art';
 import { itemTag } from '../../config/stages';
 import type { HoleQuestionView, ShopItem } from '../../api/types';
 
@@ -414,7 +416,10 @@ const showRename = ref(false);
 const shopTab = ref<'shop' | 'bag'>('shop');
 const renameValue = ref('');
 const holeSnapshot = ref<HoleQuestionView | null>(null);
-const isShaking = ref(false);
+const visible = ref(true);
+const cue = ref<{ id: number; kind: 'tap' | 'water' | 'fertilize'; crit: boolean } | null>(null);
+let cueId = 0;
+let whisperTimer: ReturnType<typeof setTimeout> | undefined;
 const showWhisper = ref(false);
 const whisperText = ref('');
 const comboCountdown = ref('');
@@ -428,7 +433,6 @@ const isSolo = computed(() => info.value?.tree.mode === 'solo');
 const partnerName = computed(() => info.value?.tree.partner?.nickname || 'TA');
 const meInitial = computed(() => (info.value?.tree.me.nickname || '我').slice(0, 1));
 const partnerInitial = computed(() => (info.value?.tree.partner?.nickname || 'TA').slice(0, 1));
-const treeArtSrc = computed(() => treeArt(currentStage.value.level));
 const eventIcon = computed(() => ART.events[activeEvent.value] || ART.events.treehole);
 const skyOrb = computed(() => (treeState.theme === 'night' ? ART.sky.moon : ART.sky.sun));
 
@@ -517,6 +521,7 @@ onLoad(async (query: any) => {
 });
 
 onShow(() => {
+  visible.value = true;
   syncAutoTheme(true);
   if (treeState.token) startHeartbeat();
   if (treeState.token && treeState.treeId) {
@@ -526,6 +531,8 @@ onShow(() => {
 });
 
 onHide(() => {
+  visible.value = false;
+  showWhisper.value = false;
   stopPolling();
   stopHeartbeat();
 });
@@ -541,6 +548,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  clearTimeout(whisperTimer);
   if (clockTimer) clearInterval(clockTimer);
 });
 
@@ -577,8 +585,16 @@ function tick() {
   comboCountdown.value = `${pad(h)}:${pad(m)}:${pad(s)}`;
 }
 
+async function care(kind: 'water' | 'fertilize') {
+  const id = treeState.treeId;
+  const result = await doDailyAction(kind);
+  if (result && visible.value && id === treeState.treeId) {
+    cue.value = { id: ++cueId, kind, crit: result.isCrit };
+  }
+}
+
 function tapTree() {
-  isShaking.value = true;
+  cue.value = { id: ++cueId, kind: 'tap', crit: false };
   const pn = partnerName.value;
   const whispers = isSolo.value
     ? [
@@ -595,8 +611,8 @@ function tapTree() {
       ];
   whisperText.value = whispers[Math.floor(Math.random() * whispers.length)];
   showWhisper.value = true;
-  setTimeout(() => (isShaking.value = false), 350);
-  setTimeout(() => (showWhisper.value = false), 3000);
+  clearTimeout(whisperTimer);
+  whisperTimer = setTimeout(() => (showWhisper.value = false), 3000);
 }
 
 // ---------------------------------------------------------------------------
@@ -1213,19 +1229,7 @@ function handleH5Invite() {
   display: flex;
   flex-direction: column;
   align-items: center;
-  transition: transform 0.25s;
   margin-top: 8rpx;
-}
-.island-wrap.shake {
-  transform: scale(1.05) rotate(2deg);
-}
-.tree-art {
-  /* 短视口自动缩小，保证顶部卡片与底部 dock 始终完整可见 */
-  width: 520rpx;
-  height: 520rpx;
-  width: clamp(300rpx, 33dvh, 520rpx);
-  height: clamp(300rpx, 33dvh, 520rpx);
-  display: block;
 }
 .umbrella-shield {
   position: absolute;
@@ -1937,6 +1941,21 @@ function handleH5Invite() {
   .cta-invite {
     height: 72rpx;
   }
+}
+
+/* 纸片的慢动作与触摸反馈 */
+.sky-orb { animation: sunshine 44s linear infinite; }
+.theme-night .sky-orb { animation: moonlight 7s ease-in-out infinite; }
+.is-rain .sky-orb { opacity: .25; animation: none; }
+.whisper-bubble { transform-origin: 50% 100%; animation: openNote .32s ease-out; }
+.dock-tile { transition: transform .16s ease-out; }
+.dock-btn:active .dock-tile { transform: translateY(5rpx) scale(.92); }
+@keyframes sunshine { to { transform: rotate(360deg); } }
+@keyframes moonlight { 0%,100% { transform: rotate(-6deg); } 50% { transform: translateY(-10rpx) rotate(6deg); } }
+@keyframes openNote { from { transform: translateY(16rpx) scale(.78); opacity: 0; } 70% { transform: scale(1.04); } }
+@media (prefers-reduced-motion: reduce) {
+  .scene .sky-orb,.cloud-img,.whisper-bubble,.event-bubble,.float-tip { animation: none; }
+  .scene,.dock-tile,.fill { transition: none; }
 }
 
 /* ---------- 加载页 ---------- */

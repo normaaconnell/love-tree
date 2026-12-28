@@ -2,9 +2,12 @@
   <g fill="none" stroke="#3E2C23" stroke-linecap="round" stroke-linejoin="round">
     <path d="M20 124c12-14 36-20 60-20s48 6 60 20c4 8-2 14-12 14H32c-10 0-16-6-12-14Z" fill="#B98356" stroke-width="3"/>
     <path d="M44 130c10-5 22-7 36-7s26 2 36 7" stroke="#8E5F3B" stroke-width="3"/>
+    <!-- plant -->
     <path d="M69 114c4-10 4-19 2-30h18c-2 11-2 20 2 30Z" fill="#A66B3F" stroke-width="3"/>
+    <!-- crown -->
     <path d="M80 10c22 0 36 12 36 28 16 6 20 28 6 40 4 16-10 28-24 22-8 6-28 6-36 0-14 6-28-6-24-22-14-12-10-34 6-40 0-16 14-28 36-28Z" fill="#7F9E63" stroke-width="3"/>
     <path d="M54 62c7 6 15 7 22 3M106 56c-7 6-14 7-21 3" stroke="#4C6B3F" stroke-width="2.6"/>
+    <!-- ornaments -->
     <g transform="translate(54 50)"><circle r="7.5" fill="#D97747" stroke-width="2.6"/><path d="M-4-7l4-4 4 4-4 2.5Z" fill="#5F7F4A" stroke-width="1.8"/><circle cx="-2.2" cy="-2" r="1.5" fill="#F8E7DC" stroke="none"/></g>
     <g transform="translate(94 40)"><circle r="7.5" fill="#D97747" stroke-width="2.6"/><path d="M-4-7l4-4 4 4-4 2.5Z" fill="#5F7F4A" stroke-width="1.8"/><circle cx="-2.2" cy="-2" r="1.5" fill="#F8E7DC" stroke="none"/></g>
     <g transform="translate(114 68)"><circle r="7.5" fill="#D97747" stroke-width="2.6"/><path d="M-4-7l4-4 4 4-4 2.5Z" fill="#5F7F4A" stroke-width="1.8"/><circle cx="-2.2" cy="-2" r="1.5" fill="#F8E7DC" stroke="none"/></g>
